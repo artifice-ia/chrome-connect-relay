@@ -2,6 +2,10 @@
   "name": "openclaw-plugin-artifice",
   "version": "0.1.0",
   "description": "Artífice browser relay plugin for OpenClaw — CDP proxy for remote browser automation",
+  "type": "module",
   "main": "index.js",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.20.0"
+  }
 }
