@@ -130,7 +130,9 @@ export default function register(api, config = {}) {
   console.log(`[artifice] Relay server listening on port ${port}`);
 
   wss.on("connection", (ws, req) => {
-    const token = req.headers["x-artifice-relay-token"];
+    // Accept token from header or query param (browser WebSocket can't set headers)
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const token = req.headers["x-artifice-relay-token"] || url.searchParams.get("token");
     const clientId = validateToken(token);
     if (!clientId) {
       console.warn("[artifice] Connection rejected: invalid token");
