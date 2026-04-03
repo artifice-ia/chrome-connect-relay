@@ -1,6 +1,18 @@
 {
-  "name": "artifice",
+  "id": "artifice",
+  "name": "Artífice Connect",
+  "description": "Remote browser relay — CDP proxy for client browser automation via WhatsApp",
   "version": "0.1.0",
-  "description": "Artífice browser relay — remote CDP proxy for client browser automation via WhatsApp",
-  "entrypoint": "index.js"
+  "entrypoint": "index.js",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "relayPort": {
+        "type": "integer",
+        "description": "WebSocket relay port for client connections",
+        "default": 18792
+      }
+    }
+  }
 }
