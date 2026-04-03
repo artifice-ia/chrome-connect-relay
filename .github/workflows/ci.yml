@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate package.json
+        run: node -e "require('./package.json')"
+
+      - name: Validate plugin manifest
+        run: |
+          node -e "
+          const m = require('./openclaw.plugin.json');
+          if (!m.name) throw new Error('Missing name');
+          if (!m.entrypoint) throw new Error('Missing entrypoint');
+          console.log('✅ Plugin manifest valid');
+          "
+
+      - name: JS syntax check
+        run: |
+          node --check index.js
+          echo "✅ No syntax errors"
+
+      - name: No hardcoded secrets
+        run: |
+          if grep -rn "sk-ant\|ghp_\|HRKU-\|art_[a-f0-9]\{20,\}" --include="*.js" --include="*.json" . | grep -v node_modules; then
+            echo "❌ Possible hardcoded secret found"
+            exit 1
+          fi
+          echo "✅ No secrets detected"
+
+      - name: Required files exist
+        run: |
+          for f in index.js package.json openclaw.plugin.json; do
+            test -f "$f" || { echo "❌ Missing: $f"; exit 1; }
+            echo "✅ $f"
+          done
