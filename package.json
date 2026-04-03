@@ -1,0 +1,7 @@
+{
+  "name": "openclaw-plugin-artifice",
+  "version": "0.1.0",
+  "description": "Artífice browser relay plugin for OpenClaw — CDP proxy for remote browser automation",
+  "main": "index.js",
+  "license": "MIT"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "artifice",
+  "version": "0.1.0",
+  "description": "Artífice browser relay — remote CDP proxy for client browser automation via WhatsApp",
+  "entrypoint": "index.js"
+}
