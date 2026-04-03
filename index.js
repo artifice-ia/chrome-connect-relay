@@ -120,11 +120,10 @@ function redeemPairingCode(code) {
 export default function register(api, config = {}) {
   const port = config.relayPort || RELAY_PORT;
 
-  // Guard against double-register (OpenClaw may call register() multiple times)
+  // Guard against double WSS bind (OpenClaw may call register() multiple times)
   if (wss) {
-    console.log(`[artifice] Relay already running on port ${port}, skipping`);
-    return;
-  }
+    // WSS already bound, skip init
+  } else {
 
   // Start WebSocket relay server
   wss = new WebSocketServer({ port, host: "0.0.0.0" });
@@ -171,8 +170,10 @@ export default function register(api, config = {}) {
     ws.on("error", (err) => console.warn(`[artifice] WS error: ${err.message}`));
   });
 
-  // ---- Register tools ----
-  api.registerTool(() => ({
+  } // end WSS guard
+
+  // ---- Register tools (always, even on re-register) ----
+  api.registerTool({
     name: "artifice_cdp",
     description: "Send a CDP (Chrome DevTools Protocol) command to the connected Artífice client browser. Use for form filling, clicking, navigating, screenshots, file upload.",
     parameters: {
@@ -184,27 +185,29 @@ export default function register(api, config = {}) {
       },
       required: ["method"],
     },
-    handler: async ({ method, params, sessionId }) => {
+    async execute(_id, args) {
+      const { method, params, sessionId: sid } = args;
+      let sessionId = sid;
       if (!activeConnection) return { error: "No client browser connected." };
       if (!sessionId && activeConnection.tabs.size > 0) sessionId = activeConnection.tabs.keys().next().value;
       try { return { result: await sendCdpCommand(method, params, sessionId) }; }
       catch (err) { return { error: err.message }; }
     },
-  }));
+  });
 
-  api.registerTool(() => ({
+  api.registerTool({
     name: "artifice_status",
     description: "Check Artífice connection status — is a client browser connected? Which tabs are shared?",
     parameters: { type: "object", properties: {} },
-    handler: async () => {
+    async execute() {
       if (!activeConnection) return { connected: false, message: "No client browser connected.", registeredClients: Object.keys(clients).length };
       const tabList = [];
       for (const [sid, info] of activeConnection.tabs.entries()) tabList.push({ sessionId: sid, title: info.title, url: info.url });
       return { connected: true, clientId: activeConnection.clientId, clientName: clients[activeConnection.clientId]?.name, tabs: tabList, registeredClients: Object.keys(clients).length };
     },
-  }));
+  });
 
-  api.registerTool(() => ({
+  api.registerTool({
     name: "artifice_pair",
     description: "Generate a 6-digit pairing code for a new Artífice client. Send this code via WhatsApp. Valid for 5 minutes.",
     parameters: {
@@ -212,13 +215,14 @@ export default function register(api, config = {}) {
       properties: { clientName: { type: "string", description: "Client name (e.g. 'Juan - Gasolinera Norte')" } },
       required: ["clientName"],
     },
-    handler: async ({ clientName }) => {
+    async execute(_id, args) {
+      const { clientName } = args;
       const { code, expiresAt } = createPairingCode(clientName);
       return { code, expiresAt, message: `Pairing code: ${code}. Valid for 5 minutes.` };
     },
-  }));
+  });
 
-  api.registerTool(() => ({
+  api.registerTool({
     name: "artifice_redeem",
     description: "Redeem a pairing code entered by a client. Returns their connection token.",
     parameters: {
@@ -226,6 +230,10 @@ export default function register(api, config = {}) {
       properties: { code: { type: "string", description: "6-digit pairing code" } },
       required: ["code"],
     },
-    handler: async ({ code }) => redeemPairingCode(code),
-  }));
+    async execute(_id, args) {
+      return redeemPairingCode(args.code);
+    },
+  });
+
+
 }
