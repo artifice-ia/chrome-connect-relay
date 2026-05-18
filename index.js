@@ -4,7 +4,7 @@
 
 import { WebSocketServer } from "ws";
 import { randomBytes, randomInt } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,7 +27,9 @@ function loadClients() {
 }
 
 function saveClients() {
-  writeFileSync(CLIENTS_FILE, JSON.stringify(clients, null, 2));
+  const tmp = CLIENTS_FILE + ".tmp";
+  writeFileSync(tmp, JSON.stringify(clients, null, 2));
+  renameSync(tmp, CLIENTS_FILE);
 }
 
 function generateToken() {
