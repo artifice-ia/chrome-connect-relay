@@ -126,7 +126,7 @@ export default function register(api, config = {}) {
   } else {
 
   // Start WebSocket relay server
-  wss = new WebSocketServer({ port, host: "0.0.0.0" });
+  wss = new WebSocketServer({ port, host: "127.0.0.1" });
   console.log(`[artifice] Relay server listening on port ${port}`);
 
   wss.on("connection", (ws, req) => {
