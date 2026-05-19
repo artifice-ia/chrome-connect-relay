@@ -3,7 +3,7 @@
  */
 
 import { WebSocketServer } from "ws";
-import { randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt, createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,10 +36,17 @@ function generateToken() {
   return "art_" + randomBytes(24).toString("hex");
 }
 
+function hashToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 function validateToken(token) {
   if (!token) return null;
+  const incoming = Buffer.from(hashToken(token), "hex");
   for (const [clientId, client] of Object.entries(clients)) {
-    if (client.token === token) return clientId;
+    if (!client.tokenHash) continue;
+    const stored = Buffer.from(client.tokenHash, "hex");
+    if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) return clientId;
   }
   return null;
 }
@@ -112,7 +119,7 @@ function redeemPairingCode(code) {
   const info = pairingCodes.get(code);
   if (!info) return { error: "Invalid pairing code" };
   if (Date.now() > info.expiresAt) { pairingCodes.delete(code); return { error: "Pairing code expired" }; }
-  clients[info.clientId] = { name: info.clientName, token: info.token, createdAt: new Date().toISOString(), connected: false, lastConnected: null };
+  clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
   saveClients();
   pairingCodes.delete(code);
   return { clientId: info.clientId, token: info.token };
@@ -131,39 +138,63 @@ export default function register(api, config = {}) {
   wss = new WebSocketServer({ port, host: "127.0.0.1" });
   console.log(`[artifice] Relay server listening on port ${port}`);
 
-  wss.on("connection", (ws, req) => {
-    // Accept token from header or query param (browser WebSocket can't set headers)
-    const url = new URL(req.url, `http://${req.headers.host}`);
-    const token = req.headers["x-artifice-relay-token"] || url.searchParams.get("token");
-    const clientId = validateToken(token);
-    if (!clientId) {
-      console.warn("[artifice] Connection rejected: invalid token");
-      ws.close(4001, "Invalid token");
-      return;
-    }
-    console.log(`[artifice] Client connected: ${clientId}`);
+  wss.on("connection", (ws) => {
+    let clientId = null;
+    let pingInterval = null;
 
-    if (activeConnection) {
-      try { activeConnection.ws.close(4002, "Replaced"); } catch {}
-    }
-
-    activeConnection = { ws, clientId, tabs: new Map() };
-    clients[clientId].lastConnected = new Date().toISOString();
-    clients[clientId].connected = true;
-    saveClients();
-
-    const pingInterval = setInterval(() => {
-      if (ws.readyState === ws.OPEN) {
-        try { ws.send(JSON.stringify({ method: "ping" })); } catch {}
+    const authTimeout = setTimeout(() => {
+      if (!clientId) {
+        console.warn("[artifice] Auth timeout — closing unauthenticated connection");
+        ws.close(4001, "Auth timeout");
       }
-    }, 30000);
+    }, 5000);
 
     ws.on("message", (data) => {
-      try { handleExtensionMessage(JSON.parse(String(data))); }
-      catch (err) { console.warn(`[artifice] Bad message: ${err.message}`); }
+      try {
+        const msg = JSON.parse(String(data));
+
+        if (!clientId) {
+          if (msg.method !== "auth" || !msg.token) {
+            clearTimeout(authTimeout);
+            ws.close(4001, "Expected auth message");
+            return;
+          }
+          clearTimeout(authTimeout);
+          const validated = validateToken(msg.token);
+          if (!validated) {
+            console.warn("[artifice] Connection rejected: invalid token");
+            ws.send(JSON.stringify({ method: "auth", error: "Invalid token" }));
+            ws.close(4001, "Invalid token");
+            return;
+          }
+          clientId = validated;
+          console.log(`[artifice] Client authenticated: ${clientId}`);
+
+          if (activeConnection) {
+            try { activeConnection.ws.close(4002, "Replaced"); } catch {}
+          }
+          activeConnection = { ws, clientId, tabs: new Map() };
+          clients[clientId].lastConnected = new Date().toISOString();
+          clients[clientId].connected = true;
+          saveClients();
+
+          ws.send(JSON.stringify({ method: "auth", ok: true }));
+
+          pingInterval = setInterval(() => {
+            if (ws.readyState === ws.OPEN) {
+              try { ws.send(JSON.stringify({ method: "ping" })); } catch {}
+            }
+          }, 30000);
+          return;
+        }
+
+        handleExtensionMessage(msg);
+      } catch (err) { console.warn(`[artifice] Bad message: ${err.message}`); }
     });
 
     ws.on("close", () => {
+      clearTimeout(authTimeout);
+      if (!clientId) return;
       console.log(`[artifice] Client disconnected: ${clientId}`);
       clearInterval(pingInterval);
       if (activeConnection?.clientId === clientId) activeConnection = null;
