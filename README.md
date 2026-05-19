@@ -22,7 +22,7 @@ There is no HTTP or WebSocket redeem endpoint in the relay, and the browser exte
 1. A bot/operator calls `artifice_pair` with a client name and receives a 6-digit code with a 5-minute TTL.
 2. The operator invokes `artifice_redeem` in OpenClaw with that code.
 3. OpenClaw returns a persistent bearer token shaped like `art_<hex>`.
-4. The raw `art_...` token is manually entered into the browser extension/options.
+4. The operator manually enters the raw `art_...` token into the browser extension/options.
 5. The extension connects to the relay using the token.
 6. Bots can then use `artifice_status` and `artifice_cdp`.
 
@@ -32,7 +32,11 @@ Browser WebSocket clients authenticate with the token query parameter because br
 ws://<host>:18792/?token=<art_...>
 ```
 
-Non-browser clients may authenticate with the `x-artifice-relay-token: <art_...>` header where applicable.
+Custom WebSocket clients may also connect without a query token and send the first message as JSON auth within the relay auth timeout:
+
+```json
+{ "method": "auth", "token": "art_..." }
+```
 
 ## Setup
 
@@ -45,23 +49,34 @@ Non-browser clients may authenticate with the `x-artifice-relay-token: <art_...>
 2. Install/link the plugin where OpenClaw can load it. A typical local path is:
 
    ```text
-   ~/.openclaw-vec/plugins/artifice-connect-plugin
+   /home/fernando/.openclaw-vec/plugins/artifice-connect-plugin
    ```
 
-   If you clone elsewhere, use the actual absolute or OpenClaw-relative path in the plugin configuration.
+   If you clone elsewhere, use the actual absolute path in the plugin configuration.
 
-3. Add/load the plugin in OpenClaw with the plugin path. Example configuration:
+3. Enable and load the plugin in OpenClaw configuration. This instance uses the `plugins.allow`, `plugins.load.paths`, and `plugins.entries.<id>` style:
 
    ```json
    {
-     "plugins": [
-       {
-         "path": "~/.openclaw-vec/plugins/artifice-connect-plugin",
-         "config": { "relayPort": 18792 }
+     "plugins": {
+       "allow": ["artifice"],
+       "load": {
+         "paths": ["/home/fernando/.openclaw-vec/plugins/artifice-connect-plugin"]
+       },
+       "entries": {
+         "artifice": {
+           "enabled": true,
+           "config": {
+             "relayPort": 18792,
+             "relayHost": "127.0.0.1"
+           }
+         }
        }
-     ]
+     }
    }
    ```
+
+   `relayPort` defaults to `18792`. `relayHost` defaults to `127.0.0.1`; remote access requires deliberately changing the bind address and/or adding a reverse proxy, firewall rule, VPN, or equivalent network control.
 
 4. Restart OpenClaw or reload plugins so `index.js` is registered and the WebSocket relay starts.
 
@@ -74,9 +89,8 @@ Non-browser clients may authenticate with the `x-artifice-relay-token: <art_...>
 ## Security notes
 
 - The relay exposes CDP-level browser control. A connected bot can navigate pages, click, type, evaluate JavaScript, and capture screenshots. Treat access as equivalent to controlling that browser profile.
-- Keep the relay private. Prefer binding to `127.0.0.1` or otherwise limiting exposure when your deployment supports it. If it must be reachable remotely, put it behind a firewall, VPN, or authenticated reverse proxy/TLS boundary.
-- The relay port defaults to `18792` and is configurable with `relayPort`. Do not expose it directly to the public Internet.
-- Tokens are long-lived bearer credentials. Client records are stored in `clients.json`; tokens should be stored hashed there by implementations that persist client state, but the raw `art_...` token is shown once during redeem and must be protected.
+- Keep the relay private. The default `relayHost` is `127.0.0.1`. If it must be reachable remotely, expose it deliberately through a firewall, VPN, or authenticated reverse proxy/TLS boundary; do not expose it directly to the public Internet.
+- Tokens are long-lived bearer credentials. This plugin stores `tokenHash` in `clients.json`, but the raw `art_...` token is displayed once during redeem and remains sufficient to authenticate. Protect it like a password.
 - Revoke or rotate access by removing the client entry from `clients.json` and issuing a new token through a fresh pairing/redeem flow.
 
 ## Operational behavior
