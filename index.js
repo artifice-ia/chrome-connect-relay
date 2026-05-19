@@ -37,7 +37,7 @@ function hashToken(token) {
 }
 
 // ---- Relay factory ----
-function createRelay(port, clientsFile) {
+function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
   let clients = loadClients(clientsFile);
   let activeConnection = null;
   const pendingCdpRequests = new Map();
@@ -135,14 +135,17 @@ function createRelay(port, clientsFile) {
   }
 
   // ---- WebSocket relay server ----
-  const wss = new WebSocketServer({ port, host: "127.0.0.1" });
-  console.log(`[artifice] Relay server listening on port ${port}`);
+  const wss = new WebSocketServer({ port, host: relayHost });
+  console.log(`[artifice] Relay server listening on ${relayHost}:${port}`);
 
   wss.on("error", (err) => console.error(`[artifice] Server error: ${err.message}`));
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
     let clientId = null;
     let pingInterval = null;
+
+    // Support legacy URL-token auth (Chrome Store extension uses ?token=...)
+    const urlToken = new URL(req.url, "ws://localhost").searchParams.get("token");
 
     const authTimeout = setTimeout(() => {
       if (!clientId) {
@@ -150,6 +153,38 @@ function createRelay(port, clientsFile) {
         ws.close(4001, "Auth timeout");
       }
     }, 5000);
+
+    function completeAuth(token) {
+      const validated = validateToken(token);
+      if (!validated) {
+        console.warn("[artifice] Connection rejected: invalid token");
+        ws.send(JSON.stringify({ method: "auth", error: "Invalid token" }));
+        ws.close(4001, "Invalid token");
+        return false;
+      }
+      clientId = validated;
+      console.log(`[artifice] Client authenticated: ${clientId}`);
+      if (activeConnection) {
+        try { activeConnection.ws.close(4002, "Replaced"); } catch {}
+      }
+      activeConnection = { ws, clientId, tabs: new Map() };
+      clients[clientId].lastConnected = new Date().toISOString();
+      clients[clientId].connected = true;
+      save();
+      ws.send(JSON.stringify({ method: "auth", ok: true }));
+      pingInterval = setInterval(() => {
+        if (ws.readyState === ws.OPEN) {
+          try { ws.send(JSON.stringify({ method: "ping" })); } catch {}
+        }
+      }, 30000);
+      return true;
+    }
+
+    // Legacy: authenticate immediately from URL token if present
+    if (urlToken) {
+      clearTimeout(authTimeout);
+      completeAuth(urlToken);
+    }
 
     ws.on("message", (data) => {
       try {
@@ -162,31 +197,7 @@ function createRelay(port, clientsFile) {
             return;
           }
           clearTimeout(authTimeout);
-          const validated = validateToken(msg.token);
-          if (!validated) {
-            console.warn("[artifice] Connection rejected: invalid token");
-            ws.send(JSON.stringify({ method: "auth", error: "Invalid token" }));
-            ws.close(4001, "Invalid token");
-            return;
-          }
-          clientId = validated;
-          console.log(`[artifice] Client authenticated: ${clientId}`);
-
-          if (activeConnection) {
-            try { activeConnection.ws.close(4002, "Replaced"); } catch {}
-          }
-          activeConnection = { ws, clientId, tabs: new Map() };
-          clients[clientId].lastConnected = new Date().toISOString();
-          clients[clientId].connected = true;
-          save();
-
-          ws.send(JSON.stringify({ method: "auth", ok: true }));
-
-          pingInterval = setInterval(() => {
-            if (ws.readyState === ws.OPEN) {
-              try { ws.send(JSON.stringify({ method: "ping" })); } catch {}
-            }
-          }, 30000);
+          completeAuth(msg.token);
           return;
         }
 
@@ -214,9 +225,10 @@ function createRelay(port, clientsFile) {
 export default function register(api, config = {}) {
   const port = config.relayPort || RELAY_PORT;
   const clientsFile = config.clientsFile || CLIENTS_FILE;
+  const relayHost = config.relayHost || "127.0.0.1";
 
   if (!relayInstances.has(port)) {
-    relayInstances.set(port, createRelay(port, clientsFile));
+    relayInstances.set(port, createRelay(port, clientsFile, relayHost));
   }
   const relay = relayInstances.get(port);
 
@@ -227,13 +239,16 @@ export default function register(api, config = {}) {
       type: "object",
       properties: {
         method: { type: "string", description: "CDP method (e.g. Page.navigate, Runtime.evaluate, Page.captureScreenshot)" },
-        params: { type: "object", description: "CDP method parameters" },
+        params: { type: "string", description: 'CDP method parameters as a JSON-encoded object string. Example: \'{"url":"https://example.com"}\' for Page.navigate. Omit or pass \'{}\' if the method takes no parameters.' },
         sessionId: { type: "string", description: "Target session ID. Omit for the first attached tab." },
       },
       required: ["method"],
     },
     async execute(_id, args) {
-      const { method, params, sessionId: sid } = args;
+      const { method, sessionId: sid } = args;
+      let params;
+      try { params = args.params ? JSON.parse(args.params) : undefined; }
+      catch { return { error: "params is not valid JSON" }; }
       const status = relay.getStatus();
       if (!status.connected) return { error: "No client browser connected." };
       const sessionId = sid || status.tabs?.[0]?.sessionId;
