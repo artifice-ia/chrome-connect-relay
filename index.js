@@ -3,7 +3,7 @@
  */
 
 import { WebSocketServer } from "ws";
-import { randomBytes, randomInt } from "node:crypto";
+import { randomBytes, randomInt, createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,10 +36,17 @@ function generateToken() {
   return "art_" + randomBytes(24).toString("hex");
 }
 
+function hashToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 function validateToken(token) {
   if (!token) return null;
+  const incoming = Buffer.from(hashToken(token), "hex");
   for (const [clientId, client] of Object.entries(clients)) {
-    if (client.token === token) return clientId;
+    if (!client.tokenHash) continue;
+    const stored = Buffer.from(client.tokenHash, "hex");
+    if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) return clientId;
   }
   return null;
 }
@@ -112,7 +119,7 @@ function redeemPairingCode(code) {
   const info = pairingCodes.get(code);
   if (!info) return { error: "Invalid pairing code" };
   if (Date.now() > info.expiresAt) { pairingCodes.delete(code); return { error: "Pairing code expired" }; }
-  clients[info.clientId] = { name: info.clientName, token: info.token, createdAt: new Date().toISOString(), connected: false, lastConnected: null };
+  clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
   saveClients();
   pairingCodes.delete(code);
   return { clientId: info.clientId, token: info.token };
