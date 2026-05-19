@@ -13,23 +13,19 @@ const RELAY_PORT = 18792;
 const CLIENTS_FILE = join(__dirname, "clients.json");
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 
-// ---- State ----
-let wss = null;
-let clients = loadClients();
-let activeConnection = null;
-let pendingCdpRequests = new Map();
-let nextCdpId = 1;
-let pairingCodes = new Map();
+// ---- Per-port instance registry ----
+const relayInstances = new Map();
 
-function loadClients() {
-  try { return JSON.parse(readFileSync(CLIENTS_FILE, "utf8")); }
+// ---- Stateless helpers ----
+function loadClients(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); }
   catch { return {}; }
 }
 
-function saveClients() {
-  const tmp = CLIENTS_FILE + ".tmp";
+function saveClients(file, clients) {
+  const tmp = file + ".tmp";
   writeFileSync(tmp, JSON.stringify(clients, null, 2));
-  renameSync(tmp, CLIENTS_FILE);
+  renameSync(tmp, file);
 }
 
 function generateToken() {
@@ -40,103 +36,109 @@ function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function validateToken(token) {
-  if (!token) return null;
-  const incoming = Buffer.from(hashToken(token), "hex");
-  for (const [clientId, client] of Object.entries(clients)) {
-    if (!client.tokenHash) continue;
-    const stored = Buffer.from(client.tokenHash, "hex");
-    if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) return clientId;
+// ---- Relay factory ----
+function createRelay(port, clientsFile) {
+  let clients = loadClients(clientsFile);
+  let activeConnection = null;
+  const pendingCdpRequests = new Map();
+  let nextCdpId = 1;
+  const pairingCodes = new Map();
+
+  function save() {
+    saveClients(clientsFile, clients);
   }
-  return null;
-}
 
-// ---- Extension message handling ----
-function handleExtensionMessage(msg) {
-  if (msg.method === "pong") return;
+  function validateToken(token) {
+    if (!token) return null;
+    const incoming = Buffer.from(hashToken(token), "hex");
+    for (const [clientId, client] of Object.entries(clients)) {
+      if (!client.tokenHash) continue;
+      const stored = Buffer.from(client.tokenHash, "hex");
+      if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) return clientId;
+    }
+    return null;
+  }
 
-  if (msg.method === "forwardCDPEvent") {
-    const method = msg.params?.method;
-    if (method === "Target.attachedToTarget") {
-      const sessionId = msg.params?.params?.sessionId;
-      const targetInfo = msg.params?.params?.targetInfo;
-      if (sessionId && activeConnection) {
-        activeConnection.tabs.set(sessionId, targetInfo || {});
+  function handleExtensionMessage(msg) {
+    if (msg.method === "pong") return;
+
+    if (msg.method === "forwardCDPEvent") {
+      const method = msg.params?.method;
+      if (method === "Target.attachedToTarget") {
+        const sessionId = msg.params?.params?.sessionId;
+        const targetInfo = msg.params?.params?.targetInfo;
+        if (sessionId && activeConnection) activeConnection.tabs.set(sessionId, targetInfo || {});
       }
-    }
-    if (method === "Target.detachedFromTarget") {
-      const sessionId = msg.params?.params?.sessionId;
-      if (sessionId && activeConnection) activeConnection.tabs.delete(sessionId);
-    }
-    return;
-  }
-
-  if (typeof msg.id === "number" && (msg.result !== undefined || msg.error !== undefined)) {
-    const pending = pendingCdpRequests.get(msg.id);
-    if (pending) {
-      pendingCdpRequests.delete(msg.id);
-      clearTimeout(pending.timer);
-      if (msg.error) pending.reject(new Error(String(msg.error)));
-      else pending.resolve(msg.result);
-    }
-    return;
-  }
-}
-
-// ---- CDP command sending ----
-function sendCdpCommand(method, params, sessionId, timeoutMs = 30000) {
-  return new Promise((resolve, reject) => {
-    if (!activeConnection || activeConnection.ws.readyState !== 1) {
-      reject(new Error("No client browser connected"));
+      if (method === "Target.detachedFromTarget") {
+        const sessionId = msg.params?.params?.sessionId;
+        if (sessionId && activeConnection) activeConnection.tabs.delete(sessionId);
+      }
       return;
     }
-    const id = nextCdpId++;
-    const timer = setTimeout(() => {
-      pendingCdpRequests.delete(id);
-      reject(new Error(`CDP command timed out: ${method}`));
-    }, timeoutMs);
-    pendingCdpRequests.set(id, { resolve, reject, timer });
-    activeConnection.ws.send(JSON.stringify({
-      id, method: "forwardCDPCommand",
-      params: { method, params, sessionId },
-    }));
-  });
-}
 
-// ---- Pairing ----
-function createPairingCode(clientName) {
-  const code = String(randomInt(100000, 999999));
-  const clientId = `client_${randomBytes(8).toString("hex")}`;
-  const token = generateToken();
-  pairingCodes.set(code, { clientId, clientName: clientName || "unnamed", token, expiresAt: Date.now() + PAIRING_CODE_TTL_MS });
-  for (const [c, info] of pairingCodes.entries()) {
-    if (Date.now() > info.expiresAt) pairingCodes.delete(c);
+    if (typeof msg.id === "number" && (msg.result !== undefined || msg.error !== undefined)) {
+      const pending = pendingCdpRequests.get(msg.id);
+      if (pending) {
+        pendingCdpRequests.delete(msg.id);
+        clearTimeout(pending.timer);
+        if (msg.error) pending.reject(new Error(String(msg.error)));
+        else pending.resolve(msg.result);
+      }
+    }
   }
-  return { code, expiresAt: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString() };
-}
 
-function redeemPairingCode(code) {
-  const info = pairingCodes.get(code);
-  if (!info) return { error: "Invalid pairing code" };
-  if (Date.now() > info.expiresAt) { pairingCodes.delete(code); return { error: "Pairing code expired" }; }
-  clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
-  saveClients();
-  pairingCodes.delete(code);
-  return { clientId: info.clientId, token: info.token };
-}
+  function sendCdpCommand(method, params, sessionId, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+      if (!activeConnection || activeConnection.ws.readyState !== 1) {
+        reject(new Error("No client browser connected"));
+        return;
+      }
+      const id = nextCdpId++;
+      const timer = setTimeout(() => {
+        pendingCdpRequests.delete(id);
+        reject(new Error(`CDP command timed out: ${method}`));
+      }, timeoutMs);
+      pendingCdpRequests.set(id, { resolve, reject, timer });
+      activeConnection.ws.send(JSON.stringify({
+        id, method: "forwardCDPCommand",
+        params: { method, params, sessionId },
+      }));
+    });
+  }
 
-// ---- Plugin entry point ----
-export default function register(api, config = {}) {
-  const port = config.relayPort || RELAY_PORT;
+  function createPairingCode(clientName) {
+    const code = String(randomInt(100000, 999999));
+    const clientId = `client_${randomBytes(8).toString("hex")}`;
+    const token = generateToken();
+    pairingCodes.set(code, { clientId, clientName: clientName || "unnamed", token, expiresAt: Date.now() + PAIRING_CODE_TTL_MS });
+    for (const [c, info] of pairingCodes.entries()) {
+      if (Date.now() > info.expiresAt) pairingCodes.delete(c);
+    }
+    return { code, expiresAt: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString() };
+  }
 
-  // Guard against double WSS bind (OpenClaw may call register() multiple times)
-  if (wss) {
-    // WSS already bound, skip init
-  } else {
+  function redeemPairingCode(code) {
+    const info = pairingCodes.get(code);
+    if (!info) return { error: "Invalid pairing code" };
+    if (Date.now() > info.expiresAt) { pairingCodes.delete(code); return { error: "Pairing code expired" }; }
+    clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
+    save();
+    pairingCodes.delete(code);
+    return { clientId: info.clientId, token: info.token };
+  }
 
-  // Start WebSocket relay server
-  wss = new WebSocketServer({ port, host: "127.0.0.1" });
+  function getStatus() {
+    if (!activeConnection) return { connected: false, message: "No client browser connected.", registeredClients: Object.keys(clients).length };
+    const tabs = [];
+    for (const [sid, info] of activeConnection.tabs.entries()) tabs.push({ sessionId: sid, title: info.title, url: info.url });
+    return { connected: true, clientId: activeConnection.clientId, clientName: clients[activeConnection.clientId]?.name, tabs, registeredClients: Object.keys(clients).length };
+  }
+
+  // ---- WebSocket relay server ----
+  const wss = new WebSocketServer({ port, host: "127.0.0.1" });
   console.log(`[artifice] Relay server listening on port ${port}`);
+
+  wss.on("error", (err) => console.error(`[artifice] Server error: ${err.message}`));
 
   wss.on("connection", (ws) => {
     let clientId = null;
@@ -176,7 +178,7 @@ export default function register(api, config = {}) {
           activeConnection = { ws, clientId, tabs: new Map() };
           clients[clientId].lastConnected = new Date().toISOString();
           clients[clientId].connected = true;
-          saveClients();
+          save();
 
           ws.send(JSON.stringify({ method: "auth", ok: true }));
 
@@ -199,15 +201,25 @@ export default function register(api, config = {}) {
       clearInterval(pingInterval);
       if (activeConnection?.clientId === clientId) activeConnection = null;
       clients[clientId].connected = false;
-      saveClients();
+      save();
     });
 
     ws.on("error", (err) => console.warn(`[artifice] WS error: ${err.message}`));
   });
 
-  } // end WSS guard
+  return { sendCdpCommand, createPairingCode, redeemPairingCode, getStatus };
+}
 
-  // ---- Register tools (always, even on re-register) ----
+// ---- Plugin entry point ----
+export default function register(api, config = {}) {
+  const port = config.relayPort || RELAY_PORT;
+  const clientsFile = config.clientsFile || CLIENTS_FILE;
+
+  if (!relayInstances.has(port)) {
+    relayInstances.set(port, createRelay(port, clientsFile));
+  }
+  const relay = relayInstances.get(port);
+
   api.registerTool({
     name: "artifice_cdp",
     description: "Send a CDP (Chrome DevTools Protocol) command to the connected Artífice client browser. Use for form filling, clicking, navigating, screenshots, file upload.",
@@ -222,10 +234,10 @@ export default function register(api, config = {}) {
     },
     async execute(_id, args) {
       const { method, params, sessionId: sid } = args;
-      let sessionId = sid;
-      if (!activeConnection) return { error: "No client browser connected." };
-      if (!sessionId && activeConnection.tabs.size > 0) sessionId = activeConnection.tabs.keys().next().value;
-      try { return { result: await sendCdpCommand(method, params, sessionId) }; }
+      const status = relay.getStatus();
+      if (!status.connected) return { error: "No client browser connected." };
+      const sessionId = sid || status.tabs?.[0]?.sessionId;
+      try { return { result: await relay.sendCdpCommand(method, params, sessionId) }; }
       catch (err) { return { error: err.message }; }
     },
   });
@@ -235,10 +247,7 @@ export default function register(api, config = {}) {
     description: "Check Artífice connection status — is a client browser connected? Which tabs are shared?",
     parameters: { type: "object", properties: {} },
     async execute() {
-      if (!activeConnection) return { connected: false, message: "No client browser connected.", registeredClients: Object.keys(clients).length };
-      const tabList = [];
-      for (const [sid, info] of activeConnection.tabs.entries()) tabList.push({ sessionId: sid, title: info.title, url: info.url });
-      return { connected: true, clientId: activeConnection.clientId, clientName: clients[activeConnection.clientId]?.name, tabs: tabList, registeredClients: Object.keys(clients).length };
+      return relay.getStatus();
     },
   });
 
@@ -251,8 +260,7 @@ export default function register(api, config = {}) {
       required: ["clientName"],
     },
     async execute(_id, args) {
-      const { clientName } = args;
-      const { code, expiresAt } = createPairingCode(clientName);
+      const { code, expiresAt } = relay.createPairingCode(args.clientName);
       return { code, expiresAt, message: `Pairing code: ${code}. Valid for 5 minutes.` };
     },
   });
@@ -266,9 +274,7 @@ export default function register(api, config = {}) {
       required: ["code"],
     },
     async execute(_id, args) {
-      return redeemPairingCode(args.code);
+      return relay.redeemPairingCode(args.code);
     },
   });
-
-
 }
