@@ -16,6 +16,40 @@ const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 // ---- Per-port instance registry ----
 const relayInstances = new Map();
 
+// ---- CDP allowlist ----
+const CDP_ALLOWED = new Set([
+  // Input — all methods
+  "Input.cancelDragging", "Input.dispatchDragEvent", "Input.dispatchKeyEvent",
+  "Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.emulateTouchFromMouseEvent",
+  "Input.imeSetComposition", "Input.insertText", "Input.setIgnoreInputEvents",
+  "Input.setInterceptDrags", "Input.synthesizePinchGesture", "Input.synthesizeScrollGesture",
+  "Input.synthesizeTapGesture",
+  // Runtime — evaluation and object management; excludes terminateExecution and internals
+  "Runtime.addBinding", "Runtime.awaitPromise", "Runtime.callFunctionOn",
+  "Runtime.compileScript", "Runtime.disable", "Runtime.enable", "Runtime.evaluate",
+  "Runtime.getProperties", "Runtime.globalLexicalScopeNames", "Runtime.queryObjects",
+  "Runtime.releaseObject", "Runtime.releaseObjectGroup", "Runtime.removeBinding",
+  "Runtime.runScript",
+  // DOM — read/write/query; excludes setOuterHTML, removeNode, getFileInfo, internals
+  "DOM.collectClassNamesFromSubtree", "DOM.describeNode", "DOM.disable", "DOM.enable",
+  "DOM.discardSearchResults", "DOM.focus", "DOM.forceShowPopover", "DOM.getAttributes",
+  "DOM.getBoxModel", "DOM.getContentQuads", "DOM.getDocument", "DOM.getFlattenedDocument",
+  "DOM.getFrameOwner", "DOM.getNodeForLocation", "DOM.getNodesForSubtreeByStyle",
+  "DOM.getOuterHTML", "DOM.getSearchResults", "DOM.getTopLayerElements",
+  "DOM.hideHighlight", "DOM.highlightNode", "DOM.highlightRect",
+  "DOM.performSearch", "DOM.querySelector", "DOM.querySelectorAll",
+  "DOM.removeAttribute", "DOM.requestChildNodes", "DOM.requestNode", "DOM.resolveNode",
+  "DOM.scrollIntoViewIfNeeded", "DOM.setAttributesAsText", "DOM.setAttributeValue",
+  "DOM.setFileInputFiles", "DOM.setNodeValue",
+  // Page — navigation, capture, dialogs; excludes close, crash, persistent injection, overrides
+  "Page.bringToFront", "Page.captureScreenshot", "Page.captureSnapshot",
+  "Page.disable", "Page.enable", "Page.getFrameTree", "Page.getLayoutMetrics",
+  "Page.getNavigationHistory", "Page.getResourceContent", "Page.handleJavaScriptDialog",
+  "Page.navigate", "Page.navigateToHistoryEntry", "Page.printToPDF",
+  "Page.reload", "Page.resetNavigationHistory", "Page.searchInResource",
+  "Page.setInterceptFileChooserDialog", "Page.stopLoading",
+]);
+
 // ---- Stateless helpers ----
 function loadClients(file) {
   try { return JSON.parse(readFileSync(file, "utf8")); }
@@ -89,6 +123,10 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
 
   function sendCdpCommand(method, params, sessionId, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
+      if (!CDP_ALLOWED.has(method)) {
+        reject(new Error(`CDP method not allowed: ${method}`));
+        return;
+      }
       if (!activeConnection || activeConnection.ws.readyState !== 1) {
         reject(new Error("No client browser connected"));
         return;
