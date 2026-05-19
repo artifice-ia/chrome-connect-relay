@@ -70,6 +70,8 @@ function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+export { CDP_ALLOWED };
+
 // ---- Relay factory ----
 function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
   let clients = loadClients(clientsFile);
