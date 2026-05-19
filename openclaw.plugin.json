@@ -16,6 +16,11 @@
       "clientsFile": {
         "type": "string",
         "description": "Absolute path to the clients JSON file. Defaults to clients.json in the plugin directory."
+      },
+      "relayHost": {
+        "type": "string",
+        "description": "Bind address for the WebSocket relay server. Defaults to 127.0.0.1. Set to 0.0.0.0 when running inside Docker with a published port.",
+        "default": "127.0.0.1"
       }
     }
   }
