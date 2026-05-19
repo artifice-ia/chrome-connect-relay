@@ -70,7 +70,7 @@ function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export { CDP_ALLOWED };
+export { CDP_ALLOWED, createRelay };
 
 // ---- Relay factory ----
 function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
@@ -259,7 +259,9 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     ws.on("error", (err) => console.warn(`[artifice] WS error: ${err.message}`));
   });
 
-  return { sendCdpCommand, createPairingCode, redeemPairingCode, getStatus };
+  function close() { wss.close(); }
+
+  return { sendCdpCommand, createPairingCode, redeemPairingCode, getStatus, close };
 }
 
 // ---- Plugin entry point ----
