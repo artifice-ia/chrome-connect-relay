@@ -248,8 +248,12 @@ export default function register(api, config = {}) {
     async execute(_id, args) {
       const { method, sessionId: sid } = args;
       let params;
-      try { params = args.params ? JSON.parse(args.params) : undefined; }
-      catch { return { error: "params is not valid JSON" }; }
+      if (typeof args.params === "string") {
+        try { params = args.params ? JSON.parse(args.params) : undefined; }
+        catch { return { error: "params is not valid JSON" }; }
+      } else {
+        params = args.params;
+      }
       const status = relay.getStatus();
       if (!status.connected) return { error: "No client browser connected." };
       const sessionId = sid || status.tabs?.[0]?.sessionId;
