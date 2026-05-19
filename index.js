@@ -152,9 +152,10 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         console.warn("[artifice] Auth timeout — closing unauthenticated connection");
         ws.close(4001, "Auth timeout");
       }
-    }, 5000);
+    }, 15000);
 
     function completeAuth(token) {
+      if (ws.readyState !== 1) return false;
       const validated = validateToken(token);
       if (!validated) {
         console.warn("[artifice] Connection rejected: invalid token");
