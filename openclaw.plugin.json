@@ -12,6 +12,10 @@
         "type": "integer",
         "description": "WebSocket relay port for client connections",
         "default": 18792
+      },
+      "clientsFile": {
+        "type": "string",
+        "description": "Absolute path to the clients JSON file. Defaults to clients.json in the plugin directory."
       }
     }
   }
