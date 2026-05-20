@@ -301,7 +301,11 @@ export default function register(api, config = {}) {
       }
       const status = relay.getStatus();
       if (!status.connected) return { error: "No client browser connected." };
-      const sessionId = sid || status.tabs?.[0]?.sessionId;
+      let sessionId = sid;
+      if (!sessionId) {
+        if (status.tabs.length === 1) sessionId = status.tabs[0].sessionId;
+        else if (status.tabs.length > 1) return { error: `${status.tabs.length} tabs tracked — provide sessionId. Call artifice_status to list them.` };
+      }
       try { return { result: await relay.sendCdpCommand(method, params, sessionId) }; }
       catch (err) { return { error: err.message }; }
     },
