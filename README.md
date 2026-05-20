@@ -26,16 +26,16 @@ There is no HTTP or WebSocket redeem endpoint in the relay, and the browser exte
 5. The extension connects to the relay using the token.
 6. Bots can then use `artifice_status` and `artifice_cdp`.
 
-Browser WebSocket clients authenticate with the token query parameter because browser WebSocket APIs cannot set custom headers:
-
-```text
-ws://<host>:18792/?token=<art_...>
-```
-
-Custom WebSocket clients may also connect without a query token and send the first message as JSON auth within the relay auth timeout:
+All WebSocket clients authenticate by sending an auth message as the first message within the relay auth timeout:
 
 ```json
 { "method": "auth", "token": "art_..." }
+```
+
+Connect to the relay at:
+
+```text
+ws://<host>:18792
 ```
 
 ## Setup
@@ -80,11 +80,7 @@ Custom WebSocket clients may also connect without a query token and send the fir
 
 4. Restart OpenClaw or reload plugins so `index.js` is registered and the WebSocket relay starts.
 
-5. Pair an operator/browser using the flow above, then configure the extension with the relay URL/token, for example:
-
-   ```text
-   ws://127.0.0.1:18792/?token=art_...
-   ```
+5. Pair an operator/browser using the flow above, then configure the extension with the relay URL (`ws://127.0.0.1:18792`) and token. The extension connects and sends the auth message as its first message.
 
 ## Security notes
 
