@@ -247,9 +247,11 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       if (!clientId) return;
       console.log(`[artifice] Client disconnected: ${clientId}`);
       clearInterval(pingInterval);
-      if (activeConnection?.ws === ws) activeConnection = null;
-      clients[clientId].connected = false;
-      save();
+      if (activeConnection?.ws === ws) {
+        activeConnection = null;
+        clients[clientId].connected = false;
+        save();
+      }
     });
 
     ws.on("error", (err) => console.warn(`[artifice] WS error: ${err.message}`));
