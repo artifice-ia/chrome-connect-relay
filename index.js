@@ -201,6 +201,11 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         return false;
       }
       clientId = validated;
+      if (!clients[clientId]) {
+        console.warn(`[artifice] Token valid but client record missing: ${clientId}`);
+        ws.close(4001, "Client record not found");
+        return false;
+      }
       console.log(`[artifice] Client authenticated: ${clientId}`);
       if (activeConnection) {
         try { activeConnection.ws.close(4002, "Replaced"); } catch {}
