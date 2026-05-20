@@ -117,7 +117,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       if (pending) {
         pendingCdpRequests.delete(msg.id);
         clearTimeout(pending.timer);
-        if (msg.error) pending.reject(new Error(String(msg.error)));
+        if (msg.error) pending.reject(new Error(JSON.stringify(msg.error)));
         else pending.resolve(msg.result);
       }
     }
@@ -184,9 +184,6 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     let clientId = null;
     let pingInterval = null;
 
-    // Support legacy URL-token auth (Chrome Store extension uses ?token=...)
-    const urlToken = new URL(req.url, "ws://localhost").searchParams.get("token");
-
     const authTimeout = setTimeout(() => {
       if (!clientId) {
         console.warn("[artifice] Auth timeout — closing unauthenticated connection");
@@ -207,6 +204,11 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       console.log(`[artifice] Client authenticated: ${clientId}`);
       if (activeConnection) {
         try { activeConnection.ws.close(4002, "Replaced"); } catch {}
+        for (const [, pending] of pendingCdpRequests) {
+          clearTimeout(pending.timer);
+          pending.reject(new Error("Connection replaced"));
+        }
+        pendingCdpRequests.clear();
       }
       activeConnection = { ws, clientId, tabs: new Map() };
       clients[clientId].lastConnected = new Date().toISOString();
@@ -219,12 +221,6 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         }
       }, 30000);
       return true;
-    }
-
-    // Legacy: authenticate immediately from URL token if present
-    if (urlToken) {
-      clearTimeout(authTimeout);
-      completeAuth(urlToken);
     }
 
     ws.on("message", (data) => {
@@ -251,7 +247,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       if (!clientId) return;
       console.log(`[artifice] Client disconnected: ${clientId}`);
       clearInterval(pingInterval);
-      if (activeConnection?.clientId === clientId) activeConnection = null;
+      if (activeConnection?.ws === ws) activeConnection = null;
       clients[clientId].connected = false;
       save();
     });
