@@ -12,6 +12,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const RELAY_PORT = 18792;
 const CLIENTS_FILE = join(__dirname, "clients.json");
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+const PROTOCOL_VERSION = 1;
 
 // ---- Per-port instance registry ----
 const relayInstances = new Map();
@@ -230,7 +231,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       clients[clientId].lastConnected = new Date().toISOString();
       clients[clientId].connected = true;
       save();
-      ws.send(JSON.stringify({ method: "auth", ok: true }));
+      ws.send(JSON.stringify({ method: "auth", ok: true, version: PROTOCOL_VERSION }));
       pingInterval = setInterval(() => {
         if (ws.readyState === ws.OPEN) {
           try { ws.send(JSON.stringify({ method: "ping" })); } catch {}
@@ -247,6 +248,12 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
           if (msg.method !== "auth" || !msg.token) {
             clearTimeout(authTimeout);
             ws.close(4001, "Expected auth message");
+            return;
+          }
+          if (msg.version !== PROTOCOL_VERSION) {
+            clearTimeout(authTimeout);
+            ws.send(JSON.stringify({ method: "auth", error: `Protocol version mismatch — expected ${PROTOCOL_VERSION}, got ${msg.version ?? "none"}` }));
+            ws.close(4001, "Protocol version mismatch");
             return;
           }
           clearTimeout(authTimeout);
