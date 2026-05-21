@@ -123,7 +123,9 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         if (msg.error) pending.reject(new Error(JSON.stringify(msg.error)));
         else pending.resolve(msg.result);
       }
+      return;
     }
+    console.warn(`[artifice] Unhandled extension message shape: ${JSON.stringify(msg).slice(0, 200)}`);
   }
 
   function sendCdpCommand(method, params, sessionId, timeoutMs = 30000) {
