@@ -79,7 +79,9 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
   const pendingCdpRequests = new Map();
   let nextCdpId = 1;
   const pairingCodes = new Map();
-  const redeemFailures = new Map(); // code -> attempt count
+  const redeemWindow = { count: 0, windowStart: Date.now() };
+  const REDEEM_RATE_WINDOW_MS = 60 * 1000;
+  const REDEEM_RATE_MAX = 10;
 
   function save() {
     saveClients(clientsFile, clients);
@@ -159,12 +161,15 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
   }
 
   function redeemPairingCode(code) {
-    const failures = redeemFailures.get(code) || 0;
-    if (failures >= 5) return { error: "Too many failed attempts — request a new pairing code" };
+    const now = Date.now();
+    if (now - redeemWindow.windowStart > REDEEM_RATE_WINDOW_MS) {
+      redeemWindow.count = 0;
+      redeemWindow.windowStart = now;
+    }
+    if (redeemWindow.count >= REDEEM_RATE_MAX) return { error: "Too many redeem attempts — try again in a minute" };
     const info = pairingCodes.get(code);
-    if (!info) { redeemFailures.set(code, failures + 1); return { error: "Invalid pairing code" }; }
-    if (Date.now() > info.expiresAt) { pairingCodes.delete(code); redeemFailures.delete(code); return { error: "Pairing code expired" }; }
-    redeemFailures.delete(code);
+    if (!info) { redeemWindow.count++; return { error: "Invalid pairing code" }; }
+    if (now > info.expiresAt) { pairingCodes.delete(code); redeemWindow.count++; return { error: "Pairing code expired" }; }
     clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
     save();
     pairingCodes.delete(code);
