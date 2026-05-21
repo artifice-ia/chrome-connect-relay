@@ -135,7 +135,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         reject(new Error(`CDP method not allowed: ${method}`));
         return;
       }
-      if (!activeConnection || activeConnection.ws.readyState !== 1) {
+      if (!activeConnection || activeConnection.ws.readyState !== activeConnection.ws.OPEN) {
         reject(new Error("No client browser connected"));
         return;
       }
@@ -158,7 +158,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     const token = generateToken();
     pairingCodes.set(code, { clientId, clientName: clientName || "unnamed", token, expiresAt: Date.now() + PAIRING_CODE_TTL_MS });
     for (const [c, info] of pairingCodes.entries()) {
-      if (Date.now() > info.expiresAt) pairingCodes.delete(c);
+      if (Date.now() >= info.expiresAt) pairingCodes.delete(c);
     }
     return { code, expiresAt: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString() };
   }
@@ -172,7 +172,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     if (redeemWindow.count >= REDEEM_RATE_MAX) return { error: "Too many redeem attempts — try again in a minute" };
     const info = pairingCodes.get(code);
     if (!info) { redeemWindow.count++; return { error: "Invalid pairing code" }; }
-    if (now > info.expiresAt) { pairingCodes.delete(code); redeemWindow.count++; return { error: "Pairing code expired" }; }
+    if (now >= info.expiresAt) { pairingCodes.delete(code); redeemWindow.count++; return { error: "Pairing code expired" }; }
     clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
     save();
     pairingCodes.delete(code);
@@ -204,7 +204,8 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     }, 15000);
 
     function completeAuth(token) {
-      if (ws.readyState !== 1) return false;
+      if (clientId) return false;
+      if (ws.readyState !== ws.OPEN) return false;
       const validated = validateToken(token);
       if (!validated) {
         console.warn("[artifice] Connection rejected: invalid token");
