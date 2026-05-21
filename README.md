@@ -29,7 +29,7 @@ There is no HTTP or WebSocket redeem endpoint in the relay, and the browser exte
 All WebSocket clients authenticate by sending an auth message as the first message within the relay auth timeout:
 
 ```json
-{ "method": "auth", "token": "art_..." }
+{ "method": "auth", "token": "art_...", "version": 1 }
 ```
 
 Connect to the relay at:
