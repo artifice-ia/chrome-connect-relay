@@ -35,6 +35,18 @@ Claude Code (MCP) ──── MCP server ──── relay core (createRelay)
 
 The relay core (`createRelay`) is already extracted as a pure factory. Both adapters call into it; neither owns the WS server.
 
+## Process boundary — DECISION REQUIRED
+
+The two adapters can be deployed in two ways:
+
+**Option A: Same process (recommended for v1)**
+The MCP server runs as a long-lived standalone process. The OpenClaw plugin is removed or disabled. All tool calls go through the MCP server. The relay instance is owned by the MCP server; OpenClaw connects to it via MCP tools instead of a plugin. One process, one relay, no port collision, no clients.json race.
+
+**Option B: Separate processes**
+OpenClaw plugin and MCP server run independently. They would both attempt to bind `:18792` — the second one fails with `EADDRINUSE`. They would also both read/write `clients.json` concurrently — no cross-process locking, potential corruption. This option requires either separate ports (each adapter binds a different port, extension connects to both) or an inter-process relay proxy. Not recommended without additional infrastructure.
+
+**Decision:** Settle Option A vs B before implementation. Option A (MCP server as sole relay owner, OpenClaw plugin deprecated) is the simplest path and avoids all cross-process coordination issues. If OpenClaw must remain alongside MCP, Option B requires a named-pipe or HTTP inter-process relay or separate ports — document that explicitly.
+
 ## Planned split
 
 - `src/relay.js` — `createRelay` factory (current `index.js` minus plugin entry point)
