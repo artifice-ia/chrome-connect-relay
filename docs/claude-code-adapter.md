@@ -22,7 +22,7 @@ Claude Code CLI
 bin/mcp-server.js          ← standalone process entry point
     │ imports + starts
     ▼
-src/mcp.js                 ← MCP Server, tool handlers, lifecycle
+src/mcp.js                 ← McpServer, tool handlers, lifecycle
     │ calls
     ▼
 src/relay.js               ← createRelay factory + CDP_ALLOWED + helpers
@@ -40,7 +40,7 @@ OpenClaw
     │ api.registerTool()
     ▼
 src/plugin.js              ← OpenClaw register() adapter
-    │ calls (same relay)
+    │ calls
     ▼
 src/relay.js
 ```
@@ -49,11 +49,10 @@ src/relay.js
 
 ### `src/relay.js` (extracted from `index.js`)
 Contains everything that has nothing to do with adapters:
-- Constants: `RELAY_PORT`, `CLIENTS_FILE`, `PAIRING_CODE_TTL_MS`, `TOKEN_TTL_MS`, `PROTOCOL_VERSION`
+- Constants: `RELAY_PORT`, `CLIENTS_FILE`, `PAIRING_CODE_TTL_MS` (and any others present in `index.js` at extraction time — do not invent constants that don't exist yet)
 - Helpers: `loadClients`, `saveClients`, `generateToken`, `hashToken`
 - `CDP_ALLOWED` set
 - `createRelay(port, clientsFile, relayHost)` factory — returns `{ sendCdpCommand, createPairingCode, redeemPairingCode, getStatus, close }`
-- `relayInstances` Map (per-port singleton guard, only needed if multiple callers in same process)
 
 Exports: `createRelay`, `CDP_ALLOWED`
 
@@ -62,7 +61,7 @@ The OpenClaw adapter. Imports from `src/relay.js` instead of defining relay inli
 
 ```js
 import { createRelay } from "./relay.js";
-const relayInstances = new Map();
+const relayInstances = new Map(); // per-port singleton guard — plugin concern only
 
 export default function register(api, config = {}) {
   // same as current register() in index.js
@@ -70,26 +69,33 @@ export default function register(api, config = {}) {
 }
 ```
 
+`relayInstances` lives here, not in `relay.js`. It guards repeated `register()` calls within the same OpenClaw process. `mcp.js` doesn't need it — the MCP entry point calls `createRelay` once per process lifetime.
+
 Exports: default `register`
 
 ### `src/mcp.js` (new)
-The MCP adapter. Owns the relay instance for its process lifetime.
+The MCP adapter. Uses `McpServer` (high-level class) from the SDK, not the low-level `Server`.
 
-Structure:
 ```js
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import { createRelay } from "./relay.js";
 
 export function createMcpServer(port, clientsFile, relayHost) {
   const relay = createRelay(port, clientsFile, relayHost);
-  const server = new Server({ name: "artifice-connect", version: "1.0.0" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "artifice-connect", version: "1.0.0" });
 
-  // Register tools — Zod schemas, same logic as plugin but object params (no JSON.parse)
-  server.tool("artifice_cdp", { method: z.string(), params: z.record(z.unknown()).optional(), sessionId: z.string().optional() }, async (args) => { ... });
-  server.tool("artifice_status", {}, async () => { ... });
-  server.tool("artifice_pair", { clientName: z.string() }, async (args) => { ... });
-  server.tool("artifice_redeem", { code: z.string() }, async (args) => { ... });
+  // Register tools — inputSchema is a raw Zod shape object, NOT z.object(...)
+  // SDK wraps it internally
+  server.registerTool("artifice_cdp",
+    { description: "...", inputSchema: { method: z.string(), params: z.record(z.unknown()).optional(), sessionId: z.string().optional() } },
+    async (args) => { ... }
+  );
+  server.registerTool("artifice_status",
+    { description: "...", inputSchema: {} },
+    async () => { ... }
+  );
+  // artifice_pair and artifice_redeem: only register if ARTIFICE_ALLOW_PAIRING=1 (see Open questions)
 
   return { server, relay };
 }
@@ -99,6 +105,8 @@ Key difference from plugin: `params` is a native object (Zod `record`), not a JS
 
 Return format for each tool: `{ content: [{ type: "text", text: JSON.stringify(result) }] }`. On error: `{ content: [{ type: "text", text: JSON.stringify({ error: msg }) }], isError: true }`.
 
+**Critical:** all relay logging must go to **stderr**, not stdout. MCP stdio transport uses stdout for JSON-RPC frames — any `console.log` to stdout corrupts the protocol stream. Either pass a logger to `createRelay` or patch relay logs to `console.error` before PR B.
+
 Exports: `createMcpServer`
 
 ### `bin/mcp-server.js` (new)
@@ -106,14 +114,23 @@ Process entry point. Reads config from env, starts relay + MCP server, handles s
 
 ```js
 #!/usr/bin/env node
-import { createMcpServer } from "../src/mcp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { createMcpServer } from "../src/mcp.js";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const port = parseInt(process.env.ARTIFICE_PORT || "18792");
 const host = process.env.ARTIFICE_HOST || "127.0.0.1";
-const clientsFile = process.env.ARTIFICE_CLIENTS_FILE || /* default clients.json path */;
+// Default: clients.json sits at project root (one level up from bin/)
+const clientsFile = process.env.ARTIFICE_CLIENTS_FILE || join(__dirname, "..", "clients.json");
 
 const { server, relay } = createMcpServer(port, clientsFile, host);
+
+// Surface port binding failure before connecting MCP — relay's wss error handler only logs
+// Add a startup health check here: wait for wss "listening" event or catch EADDRINUSE
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
 
@@ -133,8 +150,11 @@ export { CDP_ALLOWED, createRelay } from "./src/relay.js";
 
 Add to `package.json`:
 ```json
-"@modelcontextprotocol/sdk": "^1.x"
+"@modelcontextprotocol/sdk": "^1.12.0",
+"zod": "^3.x"
 ```
+
+Pin a specific 1.x rather than `^1.x` — SDK has churned the tool registration surface across minor versions. Verify against installed version's `dist/` after `npm install`.
 
 Add `bin` field:
 ```json
@@ -143,13 +163,13 @@ Add `bin` field:
 
 ## Claude Code configuration
 
-In the project's `.mcp.json` (or `claude_desktop_config.json` — confirm which Claude Code reads):
+`.mcp.json` in project root (Claude Code reads this for project-scoped MCP servers):
 ```json
 {
   "mcpServers": {
     "artifice": {
       "command": "node",
-      "args": ["/path/to/artifice-connect-plugin/bin/mcp-server.js"],
+      "args": ["/abs/path/to/artifice-connect-plugin/bin/mcp-server.js"],
       "env": {
         "ARTIFICE_PORT": "18792",
         "ARTIFICE_HOST": "127.0.0.1"
@@ -159,36 +179,35 @@ In the project's `.mcp.json` (or `claude_desktop_config.json` — confirm which 
 }
 ```
 
+Alternatively: `claude mcp add artifice node /abs/path/bin/mcp-server.js` (user-scoped, writes to `~/.claude.json`).
+
+Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not use.
+
 ## Implementation plan
 
 **PR A — Relay extraction (pure refactor)**
 - Create `src/relay.js` by moving relay code out of `index.js`
-- Create `src/plugin.js` by moving `register()` out of `index.js`
+- Create `src/plugin.js` by moving `register()` + `relayInstances` out of `index.js`
 - Update `index.js` to re-export from both
 - All existing tests must still pass — zero behavior change
-- Safe to merge without manual testing
+- Only move constants that already exist in `index.js` — do not invent new ones
 
 **PR B — MCP adapter**
-- Add `@modelcontextprotocol/sdk` dependency
-- Write `src/mcp.js`
-- Write `bin/mcp-server.js`
+- Add `@modelcontextprotocol/sdk` and `zod` dependencies (pin versions)
+- Route relay `console.log` → stderr before anything else
+- Write `src/mcp.js` (verify `McpServer.registerTool` signature against installed SDK `dist/`)
+- Write `bin/mcp-server.js` with startup port-binding health check
+- Add `.mcp.json` to repo root
 - Manual test: `node bin/mcp-server.js`, configure in Claude Code, pair + connect extension, call `artifice_status`
-
-## Unknowns to verify before PR B
-
-- **MCP SDK exact API**: `server.tool()` signature and whether it uses Zod directly or a wrapped schema format. Verify from SDK source before writing `src/mcp.js`.
-- **Claude Code MCP config location**: confirm whether it reads `.mcp.json` in project root, `~/.claude.json`, or a directive in `CLAUDE.md`. Affects the setup instructions.
 
 ## Open questions
 
-- **Token issuance trust model**: `artifice_redeem` is bot-callable — AI can mint and distribute auth tokens autonomously. With Claude Code in the picture, prompt injection via web page content could trigger a redeem call. Decide before shipping whether `pair`/`redeem` should be operator-only.
+- **`artifice_pair`/`artifice_redeem` in MCP** (DECIDE BEFORE PR B SHIPS): Web page content reaches the model in Claude Code — prompt injection via a page could call `artifice_redeem` and mint auth credentials. Options: (a) gate both tools behind `ARTIFICE_ALLOW_PAIRING=1` env flag, default off; (b) omit them from the MCP adapter entirely, keep pairing OpenClaw-only. Recommended: option (b) — simpler and closes the hole without a footgun env flag.
 
 - **Multi-tenant tab poisoning (DA finding #2)**: Relay trusts all `forwardCDPEvent` messages from the authenticated extension. Low risk single-tenant. Becomes real when multiple bots share a relay. Fix before multi-client.
 
-- **`activeConnection` is singleton**: Only one browser client at a time. If Claude Code and OpenClaw sessions need to coexist, this requires per-caller connection slots or a connection broker.
-
-- **CDP allowlist adequacy**: Designed for OpenClaw automation. Claude Code agentic use cases (scraping, research) may need additional methods. Audit before launch.
+- **CDP allowlist adequacy**: Current set covers automation (navigate, evaluate, screenshot, DOM query). Agentic research use cases may need `Network.*` or `Target.getTargets`/`Target.attachToTarget`. Audit before launch — don't ship with missing methods and let bots fail silently.
 
 - **Per-token rate limiting on `sendCdpCommand` (DA finding #7)**: Acceptable single-client. Required before multi-client — token theft + expensive allowlisted calls before revocation lands.
 
-- **`Runtime.enable` concurrent handling (DA finding #13)**: Safe because OpenClaw executes tools sequentially. MCP may allow parallel tool calls — audit before launch, may need per-debugger mutex.
+- **`Runtime.enable` concurrent handling (DA finding #13)**: Safe because OpenClaw executes tools sequentially. MCP parallel tool calls break this assumption — audit before launch. The relay does not serialize CDP commands; document that explicitly. Mutex is over-engineering for v1.
