@@ -2,7 +2,9 @@
 
 ## What
 
-A standalone MCP server process that exposes the same four tools (`artifice_pair`, `artifice_redeem`, `artifice_status`, `artifice_cdp`) so Claude Code can drive the relay. The relay itself is unchanged — we're adding a second adapter layer on top of it.
+A standalone MCP server process that exposes relay tools so Claude Code can drive the relay. The relay itself is unchanged — we're adding a second adapter layer on top of it.
+
+Which tools are exposed depends on the pairing trust decision (see Open questions) — at minimum `artifice_status` and `artifice_cdp`; possibly also `artifice_pair`/`artifice_redeem`.
 
 ## Process boundary — DECIDED: Option A
 
@@ -95,7 +97,7 @@ export function createMcpServer(port, clientsFile, relayHost) {
     { description: "...", inputSchema: {} },
     async () => { ... }
   );
-  // artifice_pair and artifice_redeem: only register if ARTIFICE_ALLOW_PAIRING=1 (see Open questions)
+  // artifice_pair / artifice_redeem: omitted from MCP adapter (see Open questions — prompt injection risk)
 
   return { server, relay };
 }
@@ -114,10 +116,9 @@ Process entry point. Reads config from env, starts relay + MCP server, handles s
 
 ```js
 #!/usr/bin/env node
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpServer } from "../src/mcp.js";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -150,11 +151,11 @@ export { CDP_ALLOWED, createRelay } from "./src/relay.js";
 
 Add to `package.json`:
 ```json
-"@modelcontextprotocol/sdk": "^1.12.0",
-"zod": "^3.x"
+"@modelcontextprotocol/sdk": "1.12.0",
+"zod": "3.23.8"
 ```
 
-Pin a specific 1.x rather than `^1.x` — SDK has churned the tool registration surface across minor versions. Verify against installed version's `dist/` after `npm install`.
+Pin exact versions — MCP SDK has churned the tool registration surface across minor versions. Verify `McpServer.registerTool` signature against installed `dist/` after `npm install`. Bump deliberately, not via caret.
 
 Add `bin` field:
 ```json
@@ -198,7 +199,7 @@ Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not
 - Write `src/mcp.js` (verify `McpServer.registerTool` signature against installed SDK `dist/`)
 - Write `bin/mcp-server.js` with startup port-binding health check
 - Add `.mcp.json` to repo root
-- Manual test: `node bin/mcp-server.js`, configure in Claude Code, pair + connect extension, call `artifice_status`
+- Manual test: pre-seed `clients.json` with a token minted via OpenClaw (pairing is not available over MCP), start `node bin/mcp-server.js`, configure in Claude Code, connect extension, call `artifice_status`
 
 ## Open questions
 
