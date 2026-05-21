@@ -21,10 +21,10 @@ This avoids cross-process port collision on `:18792` and `clients.json` races. O
 Claude Code CLI
     │ MCP (stdio)
     ▼
-bin/mcp-server.js          ← standalone process entry point
-    │ imports + starts
+bin/mcp-server.js          ← standalone process entry point, transport, lifecycle, shutdown
+    │ imports + calls
     ▼
-src/mcp.js                 ← McpServer, tool handlers, lifecycle
+src/mcp.js                 ← McpServer construction + tool handlers (no lifecycle)
     │ calls
     ▼
 src/relay.js               ← createRelay factory + CDP_ALLOWED + helpers
