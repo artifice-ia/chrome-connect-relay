@@ -12,6 +12,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const RELAY_PORT = 18792;
 const CLIENTS_FILE = join(__dirname, "clients.json");
 const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 const PROTOCOL_VERSION = 1;
 
 // ---- Per-port instance registry ----
@@ -94,7 +95,10 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     for (const [clientId, client] of Object.entries(clients)) {
       if (!client.tokenHash) continue;
       const stored = Buffer.from(client.tokenHash, "hex");
-      if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) return clientId;
+      if (incoming.length === stored.length && timingSafeEqual(incoming, stored)) {
+        if (client.expiresAt && Date.now() >= new Date(client.expiresAt).getTime()) return null;
+        return clientId;
+      }
     }
     return null;
   }
@@ -173,7 +177,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
     const info = pairingCodes.get(code);
     if (!info) { redeemWindow.count++; return { error: "Invalid pairing code" }; }
     if (now >= info.expiresAt) { pairingCodes.delete(code); redeemWindow.count++; return { error: "Pairing code expired" }; }
-    clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), connected: false, lastConnected: null };
+    clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + TOKEN_TTL_MS).toISOString(), connected: false, lastConnected: null };
     save();
     pairingCodes.delete(code);
     return { clientId: info.clientId, token: info.token };
