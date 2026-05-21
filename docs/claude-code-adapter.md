@@ -164,7 +164,14 @@ Add `bin` field:
 
 ## Claude Code configuration
 
-`.mcp.json` in project root (Claude Code reads this for project-scoped MCP servers):
+Do NOT commit a live `.mcp.json` to the repo — Claude Code auto-spawns servers from `.mcp.json` on project open, making it a supply-chain surface. Ship a `.mcp.json.example` instead.
+
+Preferred install (user-scoped, writes to `~/.claude.json`):
+```
+claude mcp add artifice node /abs/path/to/artifice-connect-plugin/bin/mcp-server.js
+```
+
+Or copy `.mcp.json.example` to `.mcp.json` locally (gitignored):
 ```json
 {
   "mcpServers": {
@@ -180,7 +187,7 @@ Add `bin` field:
 }
 ```
 
-Alternatively: `claude mcp add artifice node /abs/path/bin/mcp-server.js` (user-scoped, writes to `~/.claude.json`).
+`ARTIFICE_HOST` defaults to `127.0.0.1`. Do not set it to `0.0.0.0` or any non-loopback address — the relay has no transport-level auth before the WebSocket handshake and no TLS.
 
 Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not use.
 
@@ -194,21 +201,37 @@ Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not
 - Only move constants that already exist in `index.js` — do not invent new ones
 
 **PR B — MCP adapter**
-- Add `@modelcontextprotocol/sdk` and `zod` dependencies (pin versions)
-- Route relay `console.log` → stderr before anything else
+- Add `@modelcontextprotocol/sdk` and `zod` dependencies (pin exact versions)
+- **Gate 1 — stderr**: inject logger into `createRelay` so all relay output goes to stderr. Zero stdout writes is a PR B hard requirement — any stdout from the relay corrupts the MCP JSON-RPC framing silently.
+- **Gate 2 — EADDRINUSE**: `bin/mcp-server.js` must `await` the wss `listening` event before `server.connect(transport)`. On EADDRINUSE: log to stderr, `process.exit(1)`. Without this, the process looks healthy but all tools return "No client browser connected" with no root cause.
 - Write `src/mcp.js` (verify `McpServer.registerTool` signature against installed SDK `dist/`)
-- Write `bin/mcp-server.js` with startup port-binding health check
-- Add `.mcp.json` to repo root
-- Manual test: pre-seed `clients.json` with a token minted via OpenClaw (pairing is not available over MCP), start `node bin/mcp-server.js`, configure in Claude Code, connect extension, call `artifice_status`
+- Write `bin/mcp-server.js`
+- Add `.mcp.json.example` (do NOT add `.mcp.json` — see configuration section)
+- Manual test: pre-seed `clients.json` with a token minted via OpenClaw (pairing not available over MCP), start `node bin/mcp-server.js`, configure via `claude mcp add`, connect extension, call `artifice_status`
+
+## Threat model
+
+This section is deliberately direct: the MCP adapter gives an AI agent full interactive control over a real browser session. The operator chooses to grant this. These are accepted capabilities for v1 single-tenant, not bugs.
+
+**Agent has full read/exec access to the driven browser session.** The allowlist includes:
+- `Runtime.evaluate` — runs arbitrary JS in the page, can call `fetch()` to any network destination
+- `DOM.setFileInputFiles` — sets arbitrary local file paths into file inputs
+- `Page.navigate`, `Page.getResourceContent` — navigate anywhere, read cached resources including auth tokens and API responses
+
+Together these can be used to read local files and exfiltrate them to the network from within the browser context. This is not a relay vulnerability — it is the consequence of giving an AI agent browser control. The operator is responsible for what the agent does with that access.
+
+**Mitigation for v1 single-tenant:** the relay runs on 127.0.0.1 only, the browser extension requires a pre-minted token, and `artifice_pair`/`artifice_redeem` are not exposed over MCP (agent can't mint new tokens autonomously).
+
+**Mitigation for multi-client:** audit the allowlist before expanding access. `DOM.setFileInputFiles` and `Page.getResourceContent` are candidates for removal or additional gating.
 
 ## Open questions
 
-- **`artifice_pair`/`artifice_redeem` in MCP** (DECIDE BEFORE PR B SHIPS): Web page content reaches the model in Claude Code — prompt injection via a page could call `artifice_redeem` and mint auth credentials. Options: (a) gate both tools behind `ARTIFICE_ALLOW_PAIRING=1` env flag, default off; (b) omit them from the MCP adapter entirely, keep pairing OpenClaw-only. Recommended: option (b) — simpler and closes the hole without a footgun env flag.
+- **Multi-tenant tab poisoning**: Relay trusts all `forwardCDPEvent` messages from the authenticated extension. Low risk single-tenant. Becomes real when multiple bots share a relay. Fix before multi-client.
 
-- **Multi-tenant tab poisoning (DA finding #2)**: Relay trusts all `forwardCDPEvent` messages from the authenticated extension. Low risk single-tenant. Becomes real when multiple bots share a relay. Fix before multi-client.
+- **CDP allowlist for research use cases**: Current set covers automation. Research/scraping use cases may need `Network.*` methods. Audit before adding — consult threat model above when deciding what to allow.
 
-- **CDP allowlist adequacy**: Current set covers automation (navigate, evaluate, screenshot, DOM query). Agentic research use cases may need `Network.*` or `Target.getTargets`/`Target.attachToTarget`. Audit before launch — don't ship with missing methods and let bots fail silently.
+- **Per-token rate limiting**: Acceptable single-client. Required before multi-client — token theft + expensive allowlisted calls before revocation lands.
 
-- **Per-token rate limiting on `sendCdpCommand` (DA finding #7)**: Acceptable single-client. Required before multi-client — token theft + expensive allowlisted calls before revocation lands.
+- **`Runtime.enable` concurrent handling**: Safe because OpenClaw executes tools sequentially. MCP may allow parallel tool calls — audit before launch. The relay does not serialize CDP commands. Mutex is over-engineering for v1.
 
-- **`Runtime.enable` concurrent handling (DA finding #13)**: Safe because OpenClaw executes tools sequentially. MCP parallel tool calls break this assumption — audit before launch. The relay does not serialize CDP commands; document that explicitly. Mutex is over-engineering for v1.
+- **`ARTIFICE_CLIENTS_FILE` misconfiguration**: trusted config path. A wrong value causes data loss (saveClients overwrites it). No code validation — operator responsibility. Document in ops runbook.
