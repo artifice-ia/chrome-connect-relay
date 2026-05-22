@@ -72,7 +72,14 @@ function hashToken(token) {
 export { CDP_ALLOWED, createRelay };
 
 // ---- Relay factory ----
-function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
+const stderrLogger = {
+  log: (...args) => console.error(...args),
+  info: (...args) => console.error(...args),
+  warn: (...args) => console.error(...args),
+  error: (...args) => console.error(...args),
+};
+
+function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderrLogger) {
   let clients = loadClients(clientsFile);
   let activeConnection = null;
   const pendingCdpRequests = new Map();
@@ -127,7 +134,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       }
       return;
     }
-    console.warn(`[artifice] Unhandled extension message shape: ${JSON.stringify(msg).slice(0, 200)}`);
+    logger.warn(`[artifice] Unhandled extension message shape: ${JSON.stringify(msg).slice(0, 200)}`);
   }
 
   function sendCdpCommand(method, params, sessionId, timeoutMs = 30000) {
@@ -189,9 +196,13 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
 
   // ---- WebSocket relay server ----
   const wss = new WebSocketServer({ port, host: relayHost });
-  console.log(`[artifice] Relay server listening on ${relayHost}:${port}`);
+  const listening = new Promise((resolve, reject) => {
+    wss.once("listening", resolve);
+    wss.once("error", reject);
+  });
+  wss.on("listening", () => logger.info(`[artifice] Relay server listening on ${relayHost}:${port}`));
 
-  wss.on("error", (err) => console.error(`[artifice] Server error: ${err.message}`));
+  wss.on("error", (err) => logger.error(`[artifice] Server error: ${err.message}`));
 
   wss.on("connection", (ws, req) => {
     let clientId = null;
@@ -199,7 +210,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
 
     const authTimeout = setTimeout(() => {
       if (!clientId) {
-        console.warn("[artifice] Auth timeout — closing unauthenticated connection");
+        logger.warn("[artifice] Auth timeout — closing unauthenticated connection");
         ws.close(4001, "Auth timeout");
       }
     }, 15000);
@@ -209,18 +220,18 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       if (ws.readyState !== ws.OPEN) return false;
       const validated = validateToken(token);
       if (!validated) {
-        console.warn("[artifice] Connection rejected: invalid token");
+        logger.warn("[artifice] Connection rejected: invalid token");
         ws.send(JSON.stringify({ method: "auth", error: "Invalid token" }));
         ws.close(4001, "Invalid token");
         return false;
       }
       clientId = validated;
       if (!clients[clientId]) {
-        console.warn(`[artifice] Token valid but client record missing: ${clientId}`);
+        logger.warn(`[artifice] Token valid but client record missing: ${clientId}`);
         ws.close(4001, "Client record not found");
         return false;
       }
-      console.log(`[artifice] Client authenticated: ${clientId}`);
+      logger.info(`[artifice] Client authenticated: ${clientId}`);
       if (activeConnection) {
         try { activeConnection.ws.close(4002, "Replaced"); } catch {}
         for (const [, pending] of pendingCdpRequests) {
@@ -264,13 +275,13 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
         }
 
         handleExtensionMessage(msg);
-      } catch (err) { console.warn(`[artifice] Bad message: ${err.message}`); }
+      } catch (err) { logger.warn(`[artifice] Bad message: ${err.message}`); }
     });
 
     ws.on("close", () => {
       clearTimeout(authTimeout);
       if (!clientId) return;
-      console.log(`[artifice] Client disconnected: ${clientId}`);
+      logger.info(`[artifice] Client disconnected: ${clientId}`);
       clearInterval(pingInterval);
       if (activeConnection?.ws === ws) {
         activeConnection = null;
@@ -279,11 +290,11 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1") {
       }
     });
 
-    ws.on("error", (err) => console.warn(`[artifice] WS error: ${err.message}`));
+    ws.on("error", (err) => logger.warn(`[artifice] WS error: ${err.message}`));
   });
 
   function close() { wss.close(); }
 
-  return { sendCdpCommand, createPairingCode, redeemPairingCode, getStatus, close };
+  return { sendCdpCommand, createPairingCode, redeemPairingCode, getStatus, close, wss, listening };
 }
 
