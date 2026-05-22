@@ -19,8 +19,13 @@
       },
       "relayHost": {
         "type": "string",
-        "description": "Bind address for the WebSocket relay server. Defaults to 127.0.0.1. Set to 0.0.0.0 when running inside Docker with a published port.",
+        "description": "Bind address for the WebSocket relay server. Defaults to 127.0.0.1. Do not change without reviewing the threat model — the relay has no TLS and relies on loopback isolation.",
         "default": "127.0.0.1"
+      },
+      "noRelay": {
+        "type": "boolean",
+        "description": "When true, skip relay startup. Plugin registers no tools. Use when the MCP adapter owns the relay.",
+        "default": false
       }
     }
   }

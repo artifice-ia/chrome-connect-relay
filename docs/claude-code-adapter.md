@@ -191,6 +191,10 @@ Or copy `.mcp.json.example` to `.mcp.json` locally (gitignored):
 
 Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not use.
 
+### Config schema difference vs OpenClaw
+
+OpenClaw validates `openclaw.plugin.json` against its `configSchema` before the plugin sees any config, stripping unknown keys. The MCP adapter has no equivalent — all configuration is via environment variables read directly by `bin/mcp-server.js` with no validation layer. If `ARTIFICE_PORT` is set to a non-integer or `ARTIFICE_HOST` to an invalid bind address, the process will fail at relay startup with a raw Node.js error rather than a friendly schema violation message. This is acceptable for operator-controlled env, but document it for anyone configuring the server.
+
 ## Implementation plan
 
 **PR A — Relay extraction (pure refactor)**
@@ -225,6 +229,8 @@ Together these can be used to read local files and exfiltrate them to the networ
 **Mitigation for multi-client:** audit the allowlist before expanding access. `DOM.setFileInputFiles` and `Page.getResourceContent` are candidates for removal or additional gating.
 
 ## Open questions
+
+- **Extension has no independent CDP allowlist**: The relay enforces `CDP_ALLOWED` before forwarding commands. The extension forwards whatever the relay sends to `chrome.debugger.sendCommand` without its own check. For v1 single-tenant loopback this is fine — the relay is the sole guard. Before multi-tenant or public relay, the extension should enforce `CDP_ALLOWED` independently so a compromised relay cannot bypass the allowlist.
 
 - **Multi-tenant tab poisoning**: Relay trusts all `forwardCDPEvent` messages from the authenticated extension. Low risk single-tenant. Becomes real when multiple bots share a relay. Fix before multi-client.
 
