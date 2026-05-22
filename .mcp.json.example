@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "artifice": {
+      "command": "node",
+      "args": ["/abs/path/to/artifice-connect-plugin/bin/mcp-server.js"],
+      "env": {
+        "ARTIFICE_PORT": "18792",
+        "ARTIFICE_HOST": "127.0.0.1"
+      }
+    }
+  }
+}
