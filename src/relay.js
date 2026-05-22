@@ -287,6 +287,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
           return;
         }
 
+        if (activeConnection?.ws !== ws) return; // stale replaced connection
         handleExtensionMessage(msg);
       } catch (err) { logger.warn(`[artifice] Bad message: ${err.message}`); }
     });

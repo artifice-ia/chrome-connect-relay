@@ -12,7 +12,11 @@ export default function register(api, config = {}) {
   const relayHost = config.relayHost || "127.0.0.1";
 
   if (!relayInstances.has(port)) {
-    relayInstances.set(port, createRelay(port, clientsFile, relayHost));
+    const r = createRelay(port, clientsFile, relayHost);
+    r.listening.catch((err) => {
+      console.error(`[artifice] Relay failed to bind on port ${port}: ${err.message} — artifice tools will not work`);
+    });
+    relayInstances.set(port, r);
   }
   const relay = relayInstances.get(port);
 
