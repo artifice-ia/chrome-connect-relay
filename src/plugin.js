@@ -5,6 +5,8 @@ const relayInstances = new Map();
 
 // ---- Plugin entry point ----
 export default function register(api, config = {}) {
+  if (config.noRelay || process.env.ARTIFICE_NO_RELAY) return;
+
   const port = config.relayPort || RELAY_PORT;
   const clientsFile = config.clientsFile || CLIENTS_FILE;
   const relayHost = config.relayHost || "127.0.0.1";
