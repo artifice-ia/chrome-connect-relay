@@ -191,6 +191,10 @@ Or copy `.mcp.json.example` to `.mcp.json` locally (gitignored):
 
 Note: `claude_desktop_config.json` is Claude Desktop — not Claude Code. Do not use.
 
+### Config schema difference vs OpenClaw
+
+OpenClaw validates `openclaw.plugin.json` against its `configSchema` before the plugin sees any config, stripping unknown keys. The MCP adapter has no equivalent — all configuration is via environment variables read directly by `bin/mcp-server.js` with no validation layer. If `ARTIFICE_PORT` is set to a non-integer or `ARTIFICE_HOST` to an invalid bind address, the process will fail at relay startup with a raw Node.js error rather than a friendly schema violation message. This is acceptable for operator-controlled env, but document it for anyone configuring the server.
+
 ## Implementation plan
 
 **PR A — Relay extraction (pure refactor)**

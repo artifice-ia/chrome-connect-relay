@@ -181,9 +181,9 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
     const info = pairingCodes.get(code);
     if (!info) { redeemWindow.count++; return { error: "Invalid pairing code" }; }
     if (now >= info.expiresAt) { pairingCodes.delete(code); redeemWindow.count++; return { error: "Pairing code expired" }; }
+    pairingCodes.delete(code);
     clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + TOKEN_TTL_MS).toISOString(), connected: false, lastConnected: null };
     save();
-    pairingCodes.delete(code);
     return { clientId: info.clientId, token: info.token };
   }
 
