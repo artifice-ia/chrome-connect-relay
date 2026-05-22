@@ -115,7 +115,13 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
       if (method === "Target.attachedToTarget") {
         const sessionId = msg.params?.params?.sessionId;
         const targetInfo = msg.params?.params?.targetInfo;
-        if (sessionId && activeConnection) activeConnection.tabs.set(sessionId, targetInfo || {});
+        if (sessionId && activeConnection) {
+          if (activeConnection.tabs.size < 50) {
+            activeConnection.tabs.set(sessionId, targetInfo || {});
+          } else {
+            logger.warn("[artifice] Tab limit (50) reached, ignoring Target.attachedToTarget");
+          }
+        }
       }
       if (method === "Target.detachedFromTarget") {
         const sessionId = msg.params?.params?.sessionId;
@@ -145,6 +151,10 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
       }
       if (!activeConnection || activeConnection.ws.readyState !== activeConnection.ws.OPEN) {
         reject(new Error("No client browser connected"));
+        return;
+      }
+      if (pendingCdpRequests.size >= 20) {
+        reject(new Error("Too many pending CDP commands — try again shortly"));
         return;
       }
       const id = nextCdpId++;
@@ -186,6 +196,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
     clients[info.clientId] = { name: info.clientName, tokenHash: hashToken(info.token), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + TOKEN_TTL_MS).toISOString(), connected: false, lastConnected: null };
     save();
     pairingCodes.delete(code);
+    redeemWindow.count++;
     return { clientId: info.clientId, token: info.token };
   }
 
@@ -197,7 +208,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
   }
 
   // ---- WebSocket relay server ----
-  const wss = new WebSocketServer({ port, host: relayHost });
+  const wss = new WebSocketServer({ port, host: relayHost, maxPayload: 1024 * 1024 });
   const listening = new Promise((resolve, reject) => {
     wss.once("listening", resolve);
     wss.once("error", reject);
@@ -223,7 +234,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
       const validated = validateToken(token);
       if (!validated) {
         logger.warn("[artifice] Connection rejected: invalid token");
-        ws.send(JSON.stringify({ method: "auth", error: "Invalid token" }));
+        try { ws.send(JSON.stringify({ method: "auth", error: "Invalid token" })); } catch {}
         ws.close(4001, "Invalid token");
         return false;
       }
@@ -267,7 +278,7 @@ function createRelay(port, clientsFile, relayHost = "127.0.0.1", logger = stderr
           }
           if (msg.version !== PROTOCOL_VERSION) {
             clearTimeout(authTimeout);
-            ws.send(JSON.stringify({ method: "auth", error: `Protocol version mismatch — expected ${PROTOCOL_VERSION}, got ${msg.version ?? "none"}` }));
+            try { ws.send(JSON.stringify({ method: "auth", error: `Protocol version mismatch — expected ${PROTOCOL_VERSION}, got ${msg.version ?? "none"}` })); } catch {}
             ws.close(4001, "Protocol version mismatch");
             return;
           }
