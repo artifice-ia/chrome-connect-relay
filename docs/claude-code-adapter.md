@@ -230,6 +230,8 @@ Together these can be used to read local files and exfiltrate them to the networ
 
 ## Open questions
 
+- **Extension has no independent CDP allowlist**: The relay enforces `CDP_ALLOWED` before forwarding commands. The extension forwards whatever the relay sends to `chrome.debugger.sendCommand` without its own check. For v1 single-tenant loopback this is fine — the relay is the sole guard. Before multi-tenant or public relay, the extension should enforce `CDP_ALLOWED` independently so a compromised relay cannot bypass the allowlist.
+
 - **Multi-tenant tab poisoning**: Relay trusts all `forwardCDPEvent` messages from the authenticated extension. Low risk single-tenant. Becomes real when multiple bots share a relay. Fix before multi-client.
 
 - **CDP allowlist for research use cases**: Current set covers automation. Research/scraping use cases may need `Network.*` methods. Audit before adding — consult threat model above when deciding what to allow.
