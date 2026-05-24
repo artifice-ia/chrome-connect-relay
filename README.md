@@ -1,67 +1,115 @@
-# Artífice Connect Plugin
+# Artifice Connect Plugin
 
-OpenClaw plugin that runs a WebSocket relay for an Artífice Connect browser extension and lets OpenClaw bots send CDP (Chrome DevTools Protocol) commands to the connected browser.
+A WebSocket relay that gives your AI agent CDP (Chrome DevTools Protocol) access to a connected browser. Works with **Claude Code** (via MCP) and **OpenClaw** (via plugin).
 
-## What it does
+Once a browser is connected, your agent can navigate pages, click elements, fill forms, take screenshots, and run JavaScript — with you in control of which tabs are shared.
 
-Once an authorized client browser is connected, a bot can navigate pages, click elements, fill forms, take screenshots, and run JavaScript through CDP.
+## How it works
 
-## Tools registered
+```
+Your AI agent
+    │
+    ├─ Claude Code MCP: artifice_status, artifice_cdp
+    │
+    └─ OpenClaw plugin: artifice_pair, artifice_redeem, artifice_status, artifice_cdp
+    ▼
+artifice-connect-plugin  ←  this repo
+    │  WebSocket on port 18792, token-authenticated
+    ▼
+chrome-connect-extension  (browser)
+    │  Chrome DevTools Protocol
+    ▼
+Shared browser tabs
+```
+
+## Tools
+
+### Claude Code MCP tools
 
 | Tool | Description |
 |------|-------------|
-| `artifice_pair` | Generate a 6-digit pairing code for an operator to redeem inside OpenClaw |
-| `artifice_redeem` | Redeem a pairing code in OpenClaw and return a persistent `art_...` connection token |
-| `artifice_status` | Check whether a browser is connected and list tracked tabs/session IDs |
-| `artifice_cdp` | Send a CDP command to the connected browser |
+| `artifice_status` | Check connection status and list shared tabs with their `sessionId`s |
+| `artifice_cdp` | Send allowed CDP commands to the connected browser, subject to the relay allowlist |
 
-## Pairing and connection flow
+### OpenClaw plugin tools
 
-There is no HTTP or WebSocket redeem endpoint in the relay, and the browser extension does not redeem pairing codes by itself.
+| Tool | Description |
+|------|-------------|
+| `artifice_pair` | Generate a 6-digit pairing code (5-min TTL) |
+| `artifice_redeem` | Redeem the code and get an `art_...` bearer token that expires after 8 hours |
+| `artifice_status` | Check connection status and list shared tabs with their `sessionId`s |
+| `artifice_cdp` | Send allowed CDP commands to the connected browser, subject to the relay allowlist |
 
-1. A bot/operator calls `artifice_pair` with a client name and receives a 6-digit code with a 5-minute TTL.
-2. The operator invokes `artifice_redeem` in OpenClaw with that code.
-3. OpenClaw returns a persistent bearer token shaped like `art_<hex>`.
-4. The operator manually enters the raw `art_...` token into the browser extension/options.
-5. The extension connects to the relay using the token.
-6. Bots can then use `artifice_status` and `artifice_cdp`.
+`artifice_cdp` returns the raw CDP response as JSON: `{ "result": { ... } }`. For example, a `Runtime.evaluate` returns `{ "result": { "result": { "type": "string", "value": "..." } } }`.
 
-All WebSocket clients authenticate by sending an auth message as the first message within the relay auth timeout:
+---
 
-```json
-{ "method": "auth", "token": "art_...", "version": 1 }
-```
+## Setup — Claude Code
 
-Connect to the relay at:
+The MCP server exposes only `artifice_status` and `artifice_cdp`. It does **not** expose `artifice_pair` or `artifice_redeem`, so Claude Code cannot mint browser tokens through MCP.
 
-```text
-ws://<host>:18792
-```
-
-## Setup
-
-1. Install dependencies in this plugin directory:
+1. **Clone and install**
 
    ```bash
+   git clone https://github.com/bazfer/artifice-connect-plugin.git
+   cd artifice-connect-plugin
    npm install
    ```
 
-2. Install/link the plugin where OpenClaw can load it. A typical local path is:
+2. **Register as an MCP server**
 
-   ```text
-   /home/fernando/.openclaw-vec/plugins/artifice-connect-plugin
+   Add to your `~/.claude.json` (Linux/Mac). On Windows, `%USERPROFILE%\.claude.json`.
+
+   ```json
+   {
+     "mcpServers": {
+       "artifice": {
+         "command": "node",
+         "args": [
+           "/absolute/path/to/artifice-connect-plugin/bin/mcp-server.js"
+         ],
+         "env": {
+           "ARTIFICE_PORT": "18792",
+           "ARTIFICE_HOST": "127.0.0.1"
+         }
+       }
+     }
+   }
    ```
 
-   If you clone elsewhere, use the actual absolute path in the plugin configuration.
+   Replace `/absolute/path/to/artifice-connect-plugin` with the actual path to the cloned directory. Run `pwd` inside the repo to get it. A `.mcp.json.example` file in this repo shows the full format — you can copy it to `~/.claude.json` or merge it into your existing one.
 
-3. Enable and load the plugin in OpenClaw configuration. This instance uses the `plugins.allow`, `plugins.load.paths`, and `plugins.entries.<id>` style:
+3. **Restart Claude Code** so the MCP server loads and the relay starts.
+
+4. **Install the browser extension** — see [chrome-connect-extension](https://github.com/Agent-Crafting-Table/chrome-connect-extension).
+
+5. **Configure the extension with a pre-minted token.** Tokens are created by the OpenClaw plugin's `artifice_pair`/`artifice_redeem` tools (or another trusted setup process that calls the relay pairing APIs directly), not by Claude Code MCP. If you generate the token with OpenClaw, make sure Claude Code's MCP server uses the same `clients.json` file, either by running from the same repo directory or by setting `ARTIFICE_CLIENTS_FILE` to that file.
+
+6. **Verify in Claude Code**
+
+   Ask Claude Code:
+   > "Call `artifice_status`"
+
+   You should see `connected: true` once the extension is connected.
+
+---
+
+## Setup — OpenClaw
+
+1. **Clone and install** (same as step 1 above)
+
+2. **Configure the plugin** in your OpenClaw config:
 
    ```json
    {
      "plugins": {
-       "allow": ["artifice"],
+       "allow": [
+         "artifice"
+       ],
        "load": {
-         "paths": ["/home/fernando/.openclaw-vec/plugins/artifice-connect-plugin"]
+         "paths": [
+           "/absolute/path/to/artifice-connect-plugin"
+         ]
        },
        "entries": {
          "artifice": {
@@ -76,81 +124,153 @@ ws://<host>:18792
    }
    ```
 
-   `relayPort` defaults to `18792`. `relayHost` defaults to `127.0.0.1`; remote access requires deliberately changing the bind address and/or adding a reverse proxy, firewall rule, VPN, or equivalent network control.
+3. **Restart OpenClaw** to load the plugin and start the relay. OpenClaw does not hot-reload plugins — a full restart is required on config changes.
 
-4. Restart OpenClaw or reload plugins so `index.js` is registered and the WebSocket relay starts.
+4. **Install the browser extension** — see [chrome-connect-extension](https://github.com/Agent-Crafting-Table/chrome-connect-extension).
 
-5. Pair an operator/browser using the flow above, then configure the extension with the relay URL (`ws://127.0.0.1:18792`) and token. The extension connects and sends the auth message as its first message.
+5. **Pair your browser** — see [OpenClaw pairing flow](#openclaw-pairing-flow) below.
 
-## Security notes
+---
 
-- The relay exposes CDP-level browser control. A connected bot can navigate pages, click, type, evaluate JavaScript, and capture screenshots. Treat access as equivalent to controlling that browser profile.
-- Keep the relay private. The default `relayHost` is `127.0.0.1`. If it must be reachable remotely, expose it deliberately through a firewall, VPN, or authenticated reverse proxy/TLS boundary; do not expose it directly to the public Internet.
-- Tokens are long-lived bearer credentials. This plugin stores `tokenHash` in `clients.json`, but the raw `art_...` token is displayed once during redeem and remains sufficient to authenticate. Protect it like a password.
-- Revoke or rotate access by removing the client entry from `clients.json` and issuing a new token through a fresh pairing/redeem flow.
+## OpenClaw pairing flow
 
-## Operational behavior
+The extension authenticates with a bearer token. With OpenClaw, you generate the token via the plugin's pair/redeem tools and enter it into the extension options. Redeemed `art_...` tokens expire after 8 hours.
 
-- Only one browser client is active at a time. A new valid WebSocket connection replaces the previous active connection.
-- `artifice_status` returns `connected: false`, a message, and `registeredClients` when no browser is connected.
-- When connected, `artifice_status` returns the active `clientId`, `clientName`, `registeredClients`, and a `tabs` array. Each tab entry includes a `sessionId`, plus title/url when reported by the extension.
-- Use the `sessionId` from `artifice_status.tabs` to target a specific tab.
-- If `sessionId` is omitted, `artifice_cdp` targets the first tracked tab when one is available.
-- If there is no connected client, `artifice_cdp` returns an error such as `No client browser connected.`
-- If no tab has been tracked yet and `sessionId` is omitted, the CDP command is forwarded without a session ID; commands that require a target/session may fail in the browser/extension.
+**Step 1 — Generate a pairing code**
+
+Ask OpenClaw:
+> "Call `artifice_pair` with client name 'my-browser'"
+
+The agent returns a 6-digit code valid for 5 minutes.
+
+**Step 2 — Redeem it for a token**
+
+Ask OpenClaw:
+> "Call `artifice_redeem` with code 123456"
+
+(Use the actual code from step 1.) The agent returns an `art_...` bearer token that expires after 8 hours. Save this token — it is only shown once.
+
+**Step 3 — Configure the extension**
+
+Open the extension options page and set:
+- **Relay URL:** `ws://127.0.0.1:18792`
+- **Client Token:** paste the `art_...` token from step 2
+
+Save. The extension connects automatically.
+
+**Step 4 — Verify**
+
+Ask OpenClaw:
+> "Call `artifice_status`"
+
+You should see `connected: true` and the name you used in step 1.
+
+**Step 5 — Share a tab**
+
+Navigate to any page and click the extension icon to share that tab. Your agent can now target it with `artifice_cdp`.
+
+> If the pairing code expires before you redeem it, call `artifice_pair` again in OpenClaw to get a fresh one.
+
+---
+
+## Revoking access
+
+Tokens are stored (hashed) in `clients.json` in the root of this repo. To revoke a client:
+
+1. Stop the relay.
+2. Open `clients.json` and remove the entry for that client.
+3. Save the file.
+4. Restart the relay so it reloads `clients.json`.
+
+To issue a new token, run a fresh OpenClaw pair/redeem cycle. The new token expires 8 hours after redemption.
+
+---
+
+## Security
+
+- **Relay access = full browser control on shared tabs.** A connected agent can navigate, click, type, evaluate JavaScript, capture screenshots, and read `localStorage`, `sessionStorage`, cookies, and any auth tokens visible to the page. Only share tabs you are comfortable giving the agent complete access to.
+- **Tab access is revoked at the token level, not per-tab.** Removing a client entry from `clients.json` and restarting the relay disconnects that browser entirely and removes access to all its shared tabs. There is no per-tab revocation.
+- **Default bind is loopback only (`127.0.0.1`).** Nothing is reachable from outside your machine without deliberate configuration. If you need remote access, use a reverse proxy with TLS termination — the token provides authentication; the proxy provides transport security. Do not expose port 18792 directly to the internet.
+- **Tokens expire after 8 hours.** Redeemed `art_...` bearer tokens include an `expiresAt` timestamp and are rejected after that time.
+- **Tokens are hashed at rest.** `clients.json` stores a hash of each token — the raw `art_...` value is never written to disk on the relay side. The raw token is shown once at redeem time; keep it out of version control.
+- **Atomic `clients.json` writes.** Token records are written atomically to reduce corruption risk on crash or power loss.
+- **Protocol version handshake** — relay and extension verify compatibility on connect. If versions don't match, the connection is rejected. If this happens, update both the relay and extension to the same version.
+
+---
 
 ## CDP examples
 
-Navigate the first tracked tab:
+`artifice_cdp` accepts only CDP methods allowed by the relay's CDP allowlist. If a method is not allowed, the relay rejects it with `CDP method not allowed`.
 
+Navigate to a URL:
 ```json
 {
   "method": "Page.navigate",
-  "params": { "url": "https://example.com" }
+  "params": {
+    "url": "https://example.com"
+  }
 }
 ```
 
-Navigate a specific tab:
-
-```json
-{
-  "method": "Page.navigate",
-  "params": { "url": "https://example.com" },
-  "sessionId": "<sessionId-from-artifice_status>"
-}
-```
-
-Capture a screenshot from a specific tab:
-
+Capture a screenshot:
 ```json
 {
   "method": "Page.captureScreenshot",
-  "params": { "format": "png", "fromSurface": true },
-  "sessionId": "<sessionId-from-artifice_status>"
+  "params": {
+    "format": "png",
+    "fromSurface": true
+  }
 }
 ```
 
-Evaluate JavaScript in a specific tab:
-
+Evaluate JavaScript:
 ```json
 {
   "method": "Runtime.evaluate",
-  "params": { "expression": "document.title", "returnByValue": true },
-  "sessionId": "<sessionId-from-artifice_status>"
+  "params": {
+    "expression": "document.title",
+    "returnByValue": true
+  }
 }
 ```
 
-## Architecture
-
-```text
-OpenClaw bot/operator
-    │ artifice_pair / artifice_redeem / artifice_status / artifice_cdp
-    ▼
-artifice-connect-plugin (this repo)
-    │ WebSocket :18792 with token auth
-    ▼
-artifice-connect-extension (browser)
-    │ Chrome DevTools Protocol
-    ▼
-Client browser tabs
+Target a specific tab (get `sessionId` from `artifice_status`):
+```json
+{
+  "method": "Page.navigate",
+  "params": {
+    "url": "https://example.com"
+  },
+  "sessionId": "<id>"
+}
 ```
+
+---
+
+## Troubleshooting
+
+**MCP server won't start / tools not appearing in Claude Code**
+- Check the path in `~/.claude.json` is absolute and correct — run `pwd` in the repo to verify.
+- Run `node bin/mcp-server.js` manually to see startup errors.
+- Restart Claude Code fully after editing `~/.claude.json`.
+
+**Extension shows "disconnected" after entering token**
+- Confirm the relay is running: `node bin/mcp-server.js` should print a startup message for Claude Code MCP, or OpenClaw should show the plugin loaded.
+- Confirm the relay URL in the extension is exactly `ws://127.0.0.1:18792`.
+- Check that the token matches what `artifice_redeem` returned (copy-paste exactly) and has not passed its 8-hour expiry.
+
+**`artifice_cdp` returns "No client browser connected"**
+- The extension is not connected. Check the extension icon — it should show a green indicator.
+- Call `artifice_status` to check the connection state.
+
+**`artifice_cdp` returns `CDP method not allowed`**
+- The requested CDP method is not in the relay allowlist. Use an allowed method or update the relay allowlist in code.
+
+**`artifice_cdp` returns an error about session**
+- You have multiple tabs shared. Call `artifice_status`, find the `sessionId` for your target tab, and pass it explicitly.
+
+---
+
+## License
+
+MIT
