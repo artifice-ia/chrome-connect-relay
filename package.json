@@ -1,5 +1,5 @@
 {
-  "name": "openclaw-plugin-artifice",
+  "name": "chrome-connect-relay",
   "version": "0.1.0",
   "description": "Artífice browser relay plugin for OpenClaw — CDP proxy for remote browser automation",
   "type": "module",
